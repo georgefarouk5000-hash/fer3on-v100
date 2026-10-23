@@ -1,23 +1,15 @@
 {
   "version": "phase3.0",
-  "total_predictions": 1762,
+  "total_predictions": 1763,
   "total_resolved": 0,
   "correct_predictions": 0,
   "last_health_score": 50.0,
   "last_drift_magnitude": 0.0,
   "drift_alerts_count": 0,
   "retrain_recommendations": 0,
-  "last_check": 1792734118.6082764,
+  "last_check": 1792734544.6068234,
   "baseline_accuracy": null,
   "prediction_history": [
-    {
-      "prediction_score": 50.0,
-      "actual_outcome": null,
-      "strategy": "SMC",
-      "session": "ASIA",
-      "regime": "TRENDING",
-      "timestamp": 1792723128.6670876
-    },
     {
       "prediction_score": 50.0,
       "actual_outcome": null,
@@ -1609,6 +1601,14 @@
       "session": "ASIA",
       "regime": "TRENDING",
       "timestamp": 1792734118.5516577
+    },
+    {
+      "prediction_score": 50.0,
+      "actual_outcome": null,
+      "strategy": "SMC",
+      "session": "ASIA",
+      "regime": "TRENDING",
+      "timestamp": 1792734544.5071764
     }
   ]
 }
