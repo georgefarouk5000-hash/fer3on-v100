@@ -1,16 +1,16 @@
 {
   "version": "phase3.0",
-  "total_shadow_cycles": 783,
-  "total_approvals": 621,
-  "total_rejections": 76,
-  "total_waits": 86,
-  "matched_actual_count": 642,
-  "false_rejections": 22,
+  "total_shadow_cycles": 1603,
+  "total_approvals": 1296,
+  "total_rejections": 0,
+  "total_waits": 307,
+  "matched_actual_count": 1245,
+  "false_rejections": 0,
   "missed_winners": 0,
   "avoided_losers": 0,
-  "approval_accuracy": 0.8199,
-  "false_rejection_rate": 0.29333333333333333,
-  "readiness_score": 84.0,
+  "approval_accuracy": 0.7767,
+  "false_rejection_rate": 0.0,
+  "readiness_score": 91.07,
   "live_ready": false,
-  "last_updated": 1788371102.6364555
+  "last_updated": 1792734118.7501094
 }

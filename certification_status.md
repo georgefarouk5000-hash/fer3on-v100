@@ -1,28 +1,38 @@
 # Certification Status
 
-- Total closed trades: **99**
-- Bot trades: **99**
-- Manual trades: **0**
+- Total closed trades: **130**
+- Bot trades: **129**
+- Manual trades: **1**
 
 ## Bot performance
 
-- Win Rate: **46.46%**
+- Win Rate: **44.96%**
 - Profit Factor: **0.717**
-- Max Drawdown: **360.01**
-- Expectancy: **-2.177**
-- Recovery Factor: **-0.599**
+- Max Drawdown: **401.36**
+- Expectancy: **-1.973**
+- Recovery Factor: **-0.634**
 - Sharpe Ratio: **-0.127**
-- Net Profit: **-215.54**
+- Net Profit: **-254.49**
 
 ## Account total
 
-- Win Rate: **46.46%**
-- Profit Factor: **0.717**
-- Max Drawdown: **360.01**
-- Expectancy: **-2.177**
-- Recovery Factor: **-0.599**
-- Sharpe Ratio: **-0.127**
-- Net Profit: **-215.54**
+- Win Rate: **44.62%**
+- Profit Factor: **0.66**
+- Max Drawdown: **478.28**
+- Expectancy: **-2.549**
+- Recovery Factor: **-0.693**
+- Sharpe Ratio: **-0.152**
+- Net Profit: **-331.41**
+
+## Your manual trades only
+
+- Win Rate: **0.0%**
+- Profit Factor: **0.0**
+- Max Drawdown: **76.92**
+- Expectancy: **-76.92**
+- Recovery Factor: **-1.0**
+- Sharpe Ratio: **0.0**
+- Net Profit: **-76.92**
 
 ## Levels
 
@@ -30,22 +40,22 @@
 
 ### 100 Trade Certification
 
-- Progress: **99 / 100** (99.0%)
-- Completed: **NO**
-- Win Rate: **46.46%**
-- Profit Factor: **0.717**
-- Max Drawdown: **360.01**
-- Expectancy: **-2.177**
-- Recovery Factor: **-0.599**
-- Sharpe Ratio: **-0.127**
+- Progress: **100 / 100** (100.0%)
+- Completed: **YES**
+- Win Rate: **46.0%**
+- Profit Factor: **0.703**
+- Max Drawdown: **368.34**
+- Expectancy: **-2.305**
+- Recovery Factor: **-0.626**
+- Sharpe Ratio: **-0.135**
 
 ### 200 Trade Certification
 
-- Progress: **99 / 200** (49.5%)
+- Progress: **129 / 200** (64.5%)
 - Completed: **NO**
-- Win Rate: **46.46%**
+- Win Rate: **44.96%**
 - Profit Factor: **0.717**
-- Max Drawdown: **360.01**
-- Expectancy: **-2.177**
-- Recovery Factor: **-0.599**
+- Max Drawdown: **401.36**
+- Expectancy: **-1.973**
+- Recovery Factor: **-0.634**
 - Sharpe Ratio: **-0.127**

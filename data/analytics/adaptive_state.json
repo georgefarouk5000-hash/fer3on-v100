@@ -1,251 +1,59 @@
 {
   "version": "7.0",
-  "total_trades": 17,
-  "wins": 11,
-  "losses": 6,
-  "last_tune_at_trade": 15,
+  "total_trades": 2,
+  "wins": 1,
+  "losses": 1,
+  "last_tune_at_trade": 0,
   "offsets": {
-    "composite_full": -0.5,
-    "composite_reduced": -0.5,
-    "composite_micro": -0.5
+    "composite_full": 0,
+    "composite_reduced": 0,
+    "composite_micro": 0
   },
   "recent_results": [
     {
-      "ts": 1788187535,
-      "strategy": "SCALP",
-      "session": "NEWYORK",
-      "regime": "UNKNOWN",
-      "signal": "SELL",
-      "composite": 0.0,
-      "size_mode": "SYNC",
-      "pnl": -30.0,
-      "win": false
-    },
-    {
-      "ts": 1788195995,
-      "strategy": "SMC",
-      "session": "NEWYORK",
-      "regime": "UNKNOWN",
-      "signal": "BUY",
-      "composite": 0.0,
-      "size_mode": "SYNC",
-      "pnl": 28.82,
-      "win": true
-    },
-    {
-      "ts": 1788213596,
-      "strategy": "SMC",
-      "session": "OFF_HOURS",
-      "regime": "UNKNOWN",
-      "signal": "BUY",
-      "composite": 0.0,
-      "size_mode": "SYNC",
-      "pnl": -30.2,
-      "win": false
-    },
-    {
-      "ts": 1788271197,
-      "strategy": "SMC",
-      "session": "NEWYORK",
-      "regime": "UNKNOWN",
-      "signal": "SELL",
-      "composite": 0.0,
-      "size_mode": "SYNC",
-      "pnl": 16.04,
-      "win": true
-    },
-    {
-      "ts": 1788271316,
-      "strategy": "SCALP",
-      "session": "NEWYORK",
-      "regime": "UNKNOWN",
-      "signal": "SELL",
-      "composite": 0.0,
-      "size_mode": "SYNC",
-      "pnl": -15.0,
-      "win": false
-    },
-    {
-      "ts": 1788280868,
-      "strategy": "SMC",
-      "session": "NEWYORK",
-      "regime": "UNKNOWN",
-      "signal": "BUY",
-      "composite": 0.0,
-      "size_mode": "SYNC",
-      "pnl": 9.05,
-      "win": true
-    },
-    {
-      "ts": 1788280868,
-      "strategy": "SMC",
-      "session": "NEWYORK",
-      "regime": "UNKNOWN",
-      "signal": "BUY",
-      "composite": 0.0,
-      "size_mode": "SYNC",
-      "pnl": 26.01,
-      "win": true
-    },
-    {
-      "ts": 1788280869,
-      "strategy": "SMC",
-      "session": "NEWYORK",
-      "regime": "UNKNOWN",
-      "signal": "BUY",
-      "composite": 0.0,
-      "size_mode": "SYNC",
-      "pnl": 17.88,
-      "win": true
-    },
-    {
-      "ts": 1788280870,
-      "strategy": "SMC",
-      "session": "NEWYORK",
-      "regime": "UNKNOWN",
-      "signal": "BUY",
-      "composite": 0.0,
-      "size_mode": "SYNC",
-      "pnl": -15.73,
-      "win": false
-    },
-    {
-      "ts": 1788323637,
-      "strategy": "SMC",
-      "session": "OFF_HOURS",
-      "regime": "UNKNOWN",
-      "signal": "BUY",
-      "composite": 0.0,
-      "size_mode": "SYNC",
-      "pnl": 9.7,
-      "win": true
-    },
-    {
-      "ts": 1788323638,
+      "ts": 1792730777,
       "strategy": "SMC",
       "session": "ASIA",
       "regime": "UNKNOWN",
       "signal": "BUY",
       "composite": 0.0,
       "size_mode": "SYNC",
-      "pnl": -14.94,
+      "pnl": -7.32,
       "win": false
     },
     {
-      "ts": 1788351269,
+      "ts": 1792733479,
       "strategy": "SMC",
-      "session": "NEWYORK",
+      "session": "ASIA",
       "regime": "UNKNOWN",
       "signal": "BUY",
       "composite": 0.0,
       "size_mode": "SYNC",
-      "pnl": 15.33,
-      "win": true
-    },
-    {
-      "ts": 1788355359,
-      "strategy": "SMC",
-      "session": "NEWYORK",
-      "regime": "UNKNOWN",
-      "signal": "BUY",
-      "composite": 0.0,
-      "size_mode": "SYNC",
-      "pnl": -15.0,
-      "win": false
-    },
-    {
-      "ts": 1788367169,
-      "strategy": "SCALP",
-      "session": "NEWYORK",
-      "regime": "UNKNOWN",
-      "signal": "SELL",
-      "composite": 0.0,
-      "size_mode": "SYNC",
-      "pnl": 8.94,
-      "win": true
-    },
-    {
-      "ts": 1788367170,
-      "strategy": "SMC",
-      "session": "NEWYORK",
-      "regime": "UNKNOWN",
-      "signal": "SELL",
-      "composite": 0.0,
-      "size_mode": "SYNC",
-      "pnl": 11.51,
-      "win": true
-    },
-    {
-      "ts": 1788367170,
-      "strategy": "SCALP",
-      "session": "NEWYORK",
-      "regime": "UNKNOWN",
-      "signal": "SELL",
-      "composite": 0.0,
-      "size_mode": "SYNC",
-      "pnl": 2.59,
-      "win": true
-    },
-    {
-      "ts": 1788367170,
-      "strategy": "SMC",
-      "session": "NEWYORK",
-      "regime": "UNKNOWN",
-      "signal": "SELL",
-      "composite": 0.0,
-      "size_mode": "SYNC",
-      "pnl": 1.0,
+      "pnl": 9.07,
       "win": true
     }
   ],
   "per_strategy": {
-    "SCALP": {
-      "trades": 4,
-      "wins": 2,
-      "pnl": -33.47
-    },
     "SMC": {
-      "trades": 13,
-      "wins": 9,
-      "pnl": 59.47
+      "trades": 2,
+      "wins": 1,
+      "pnl": 1.75
     }
   },
   "per_session": {
-    "NEWYORK": {
-      "trades": 14,
-      "wins": 10,
-      "pnl": 61.44
-    },
-    "OFF_HOURS": {
+    "ASIA": {
       "trades": 2,
       "wins": 1,
-      "pnl": -20.5
-    },
-    "ASIA": {
-      "trades": 1,
-      "wins": 0,
-      "pnl": -14.94
+      "pnl": 1.75
     }
   },
   "per_regime": {
     "UNKNOWN": {
-      "trades": 17,
-      "wins": 11,
-      "pnl": 26.0
+      "trades": 2,
+      "wins": 1,
+      "pnl": 1.75
     }
   },
-  "updated_at": 1788367171,
-  "tune_log": [
-    {
-      "ts": 1788367170,
-      "wr": 0.6,
-      "expectancy": 1.494,
-      "direction": -1,
-      "offsets": {
-        "composite_full": -0.5,
-        "composite_reduced": -0.5,
-        "composite_micro": -0.5
-      }
-    }
-  ]
+  "updated_at": 1792733479,
+  "tune_log": []
 }

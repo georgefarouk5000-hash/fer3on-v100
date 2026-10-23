@@ -230,6 +230,7 @@ _last_analysis_time = 0.0
 # =============================================================================
 _last_trade_time: dict = {}  # strategy -> unix timestamp of last opened trade
 _logged_exit_actions: set[tuple[int, str, str]] = set()
+_virtual_shadow_seen: set[str] = set()
 _off_hours_lock = threading.RLock()
 
 
@@ -2024,6 +2025,35 @@ def main():
                     print(f"🛑 COOLDOWN_BLOCK | SMC | {TRADE_COOLDOWN}s window")
                     time.sleep(CHECK_INTERVAL)
                     continue
+
+                if lot > 0 and MT5_AVAILABLE and SHADOW_ONLY_RUNTIME:
+                    try:
+                        from analytics.shadow_counterfactual import log_virtual_shadow
+                        _virtual_id = str(snapshot.get('signal_id') or '')
+                        if not _virtual_id:
+                            _virtual_id = f"virtual-{snapshot.get('signal', 'NONE')}-{snapshot.get('entry_price', current_price)}-{snapshot.get('atr', 0)}"
+                        if _virtual_id not in _virtual_shadow_seen:
+                            log_virtual_shadow({
+                                'signal_id': _virtual_id,
+                                'symbol': SYMBOL,
+                                'direction': snapshot.get('signal', 'NONE'),
+                                'signal_time': datetime.now(timezone.utc).isoformat(),
+                                'entry_price': float(snapshot.get('entry_price', current_price) or current_price),
+                                'sl_dist': float(snapshot.get('sl_dist', 0) or 0),
+                                'tp_dist': float(snapshot.get('tp_dist', 0) or 0),
+                                'atr': float(snapshot.get('atr', 0) or 0),
+                                'regime': snapshot.get('market_regime', 'UNKNOWN'),
+                                'session': snapshot.get('session', 'UNKNOWN'),
+                                'strategy': 'SMC',
+                                'confidence': (snapshot.get('confidence') or {}).get('pct', 0) if isinstance(snapshot.get('confidence'), dict) else snapshot.get('confidence', 0),
+                                'quality_score': snapshot.get('quality_score', 0),
+                                'config_revision': 'recovery_atr_v1',
+                                'sltp_mode': 'ATR_PROFILE',
+                                'virtual_reason': 'SHADOW_ONLY_RUNTIME',
+                            })
+                            _virtual_shadow_seen.add(_virtual_id)
+                    except Exception as _virtual_shadow_err:
+                        print(f'⚠️ VIRTUAL_SHADOW_LOG_ERROR: {_virtual_shadow_err}')
 
                 if lot > 0 and MT5_AVAILABLE and not SHADOW_ONLY_RUNTIME:
 

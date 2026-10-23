@@ -104,6 +104,35 @@ def log_rejected_shadow(record: Optional[Dict[str, Any]], *, log_path: Optional[
         return False
 
 
+def log_virtual_shadow(record: Optional[Dict[str, Any]], *, log_path: Optional[str] = None) -> bool:
+    """Append an accepted-but-not-executed Shadow candidate.
+
+    These records use the same resolver contract as rejected signals, but are
+    explicitly marked VIRTUAL_SHADOW so analytics can separate them.
+    """
+    try:
+        if not _enabled():
+            return False
+        rec = dict(record or {})
+        required = ("direction", "entry_price", "sl_dist", "tp_dist", "signal_time")
+        if any(key not in rec for key in required):
+            return False
+        rec.setdefault("record_type", "VIRTUAL_SHADOW")
+        rec.setdefault("logged_at", _utc_now_iso())
+        rec.setdefault("outcome", "PENDING")
+        rec.setdefault("outcome_bar", None)
+        rec.setdefault("outcome_resolved_at", None)
+        path = log_path or _default_log_path()
+        parent = os.path.dirname(path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec, ensure_ascii=False, default=str) + "\n")
+        return True
+    except Exception:
+        return False
+
+
 def _quarantine_path() -> str:
     try:
         from core.settings import SHADOW_COUNTERFACTUAL_QUARANTINE_PATH

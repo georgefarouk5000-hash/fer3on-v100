@@ -1,11 +1,11 @@
 {
   "version": "phase3.0",
-  "generated_at": "2026-09-02T17:25:23.692512+00:00",
+  "generated_at": "2026-09-07T21:49:19.134387+00:00",
   "mode": "SHADOW",
   "tabs": {
     "portfolio_analytics": {
       "tab": "PORTFOLIO_ANALYTICS",
-      "generated_at": "2026-09-02T17:25:23.692538+00:00",
+      "generated_at": "2026-09-07T21:49:19.134427+00:00",
       "error": "cannot import name '_state' from 'core.portfolio_risk_authority' (D:\\FER3ON_PHASE4_5_COMPLETE\\project\\core\\portfolio_risk_authority.py)",
       "portfolio_brain": {
         "component": "PORTFOLIO_BRAIN",
@@ -26,21 +26,21 @@
     },
     "risk_analytics": {
       "tab": "RISK_ANALYTICS",
-      "generated_at": "2026-09-02T17:25:23.692702+00:00",
+      "generated_at": "2026-09-07T21:49:19.146155+00:00",
       "loss_limits": {
         "daily_used": 0.0,
         "weekly_used": 0.0,
-        "daily_limit": 5.0,
-        "weekly_limit": 20.0,
-        "daily_remaining": 5.0,
-        "weekly_remaining": 20.0,
+        "daily_limit": 10.0,
+        "weekly_limit": 40.0,
+        "daily_remaining": 10.0,
+        "weekly_remaining": 40.0,
         "consecutive_losses": 0,
         "source": "mt5_live_sync"
       },
       "risk_config": {
-        "max_daily_risk_pct": 5.0,
-        "risk_per_trade_pct": 0.75,
-        "max_lot": 0.06,
+        "max_daily_risk_pct": 10.0,
+        "risk_per_trade_pct": 1.0,
+        "max_lot": 0.08,
         "max_open_trades": 4,
         "hard_risk_max_per_trade": 0.5
       },
@@ -50,23 +50,23 @@
         "enabled": true,
         "live_block": false,
         "last_health_score": 50.0,
-        "total_predictions": 702,
-        "total_resolved": 46,
-        "drift_alerts_count": 0,
-        "retrain_recommendations": 0,
-        "baseline_accuracy": null
+        "total_predictions": 4327,
+        "total_resolved": 136,
+        "drift_alerts_count": 116,
+        "retrain_recommendations": 116,
+        "baseline_accuracy": 1.0
       }
     },
     "strategy_dna": {
       "tab": "STRATEGY_DNA",
-      "generated_at": "2026-09-02T17:25:23.697491+00:00",
+      "generated_at": "2026-09-07T21:49:19.504495+00:00",
       "rankings": [
         {
           "strategy": "SMC",
-          "dna_score": 87.4,
-          "win_rate": 0.9166666666666666,
-          "total_trades": 24,
-          "expectancy": 13.125,
+          "dna_score": 81.19,
+          "win_rate": 0.7215189873417721,
+          "total_trades": 79,
+          "expectancy": 10.6329,
           "health": "STRONG"
         },
         {
@@ -91,15 +91,15 @@
         "mode": "SHADOW",
         "enabled": true,
         "live_influence": false,
-        "total_updates": 24,
+        "total_updates": 79,
         "strategies_tracked": 3,
         "rankings": [
           {
             "strategy": "SMC",
-            "dna_score": 87.4,
-            "win_rate": 0.9166666666666666,
-            "total_trades": 24,
-            "expectancy": 13.125,
+            "dna_score": 81.19,
+            "win_rate": 0.7215189873417721,
+            "total_trades": 79,
+            "expectancy": 10.6329,
             "health": "STRONG"
           },
           {
@@ -124,7 +124,7 @@
     },
     "session_intelligence": {
       "tab": "SESSION_INTELLIGENCE",
-      "generated_at": "2026-09-02T17:25:23.706157+00:00",
+      "generated_at": "2026-09-07T21:49:19.553879+00:00",
       "adaptive_shadow": {
         "component": "ADAPTIVE_SHADOW_CALIBRATION",
         "mode": "SHADOW_ADVISORY_ONLY",
@@ -144,7 +144,7 @@
         "notice": "Advisory only. No live threshold changes in Phase 3."
       },
       "adaptive_suggestions": {
-        "generated_at": "2026-09-02T17:25:23.126036+00:00",
+        "generated_at": "2026-09-07T20:29:30.905690+00:00",
         "mode": "SHADOW_ADVISORY_ONLY",
         "important_notice": "These are RECOMMENDATIONS ONLY. No changes are applied automatically. Human review and explicit approval required before any live activation.",
         "cannot_change_in_phase3": [
@@ -164,7 +164,7 @@
             "confidence": 0.5,
             "data_sample_size": 25,
             "approved_for_live": false,
-            "timestamp": 1788369923.1240406
+            "timestamp": 1788812970.9038377
           }
         ],
         "session_preferences": {
@@ -193,7 +193,7 @@
     },
     "regime_intelligence": {
       "tab": "REGIME_INTELLIGENCE",
-      "generated_at": "2026-09-02T17:25:23.706815+00:00",
+      "generated_at": "2026-09-07T21:49:19.600949+00:00",
       "gold_context_config": {
         "component": "GOLD_CONTEXT_LAYER",
         "mode": "SHADOW",
@@ -216,7 +216,7 @@
     },
     "phase3_status": {
       "tab": "PHASE3_SHADOW_STATUS",
-      "generated_at": "2026-09-02T17:25:23.706854+00:00",
+      "generated_at": "2026-09-07T21:49:19.605827+00:00",
       "phase3_enabled": true,
       "mode": "SHADOW",
       "live_authority": false,
@@ -225,18 +225,18 @@
           "component": "FINAL_BRAIN",
           "mode": "SHADOW",
           "live_authority": false,
-          "total_shadow_cycles": 766,
-          "approval_accuracy": 0.8172,
-          "false_rejection_rate": 0.29333333333333333,
-          "false_rejections": 22,
+          "total_shadow_cycles": 4496,
+          "approval_accuracy": 0.7736,
+          "false_rejection_rate": 0.3064516129032258,
+          "false_rejections": 57,
           "avoided_losers": 0,
-          "readiness_score": 83.89,
+          "readiness_score": 81.75,
           "live_ready": true,
           "requirements": {
             "shadow_cycles_required": 200,
-            "shadow_cycles_done": 766,
+            "shadow_cycles_done": 4496,
             "false_reject_max": 0.1,
-            "current_false_reject": 0.29333333333333333
+            "current_false_reject": 0.3064516129032258
           }
         },
         "portfolio_brain": {
@@ -261,26 +261,26 @@
           "enabled": true,
           "live_block": false,
           "last_health_score": 50.0,
-          "total_predictions": 702,
-          "total_resolved": 46,
-          "drift_alerts_count": 0,
-          "retrain_recommendations": 0,
-          "baseline_accuracy": null
+          "total_predictions": 4327,
+          "total_resolved": 136,
+          "drift_alerts_count": 116,
+          "retrain_recommendations": 116,
+          "baseline_accuracy": 1.0
         },
         "strategy_dna": {
           "component": "STRATEGY_DNA",
           "mode": "SHADOW",
           "enabled": true,
           "live_influence": false,
-          "total_updates": 24,
+          "total_updates": 79,
           "strategies_tracked": 3,
           "rankings": [
             {
               "strategy": "SMC",
-              "dna_score": 87.4,
-              "win_rate": 0.9166666666666666,
-              "total_trades": 24,
-              "expectancy": 13.125,
+              "dna_score": 81.19,
+              "win_rate": 0.7215189873417721,
+              "total_trades": 79,
+              "expectancy": 10.6329,
               "health": "STRONG"
             },
             {
@@ -343,24 +343,24 @@
         "component": "FINAL_BRAIN",
         "mode": "SHADOW",
         "live_authority": false,
-        "total_shadow_cycles": 766,
-        "approval_accuracy": 0.8172,
-        "false_rejection_rate": 0.29333333333333333,
-        "false_rejections": 22,
+        "total_shadow_cycles": 4496,
+        "approval_accuracy": 0.7736,
+        "false_rejection_rate": 0.3064516129032258,
+        "false_rejections": 57,
         "avoided_losers": 0,
-        "readiness_score": 83.89,
+        "readiness_score": 81.75,
         "live_ready": true,
         "requirements": {
           "shadow_cycles_required": 200,
-          "shadow_cycles_done": 766,
+          "shadow_cycles_done": 4496,
           "false_reject_max": 0.1,
-          "current_false_reject": 0.29333333333333333
+          "current_false_reject": 0.3064516129032258
         }
       },
       "estimated_cycles_remaining": 0,
-      "readiness_pct": 83.89,
+      "readiness_pct": 81.75,
       "system_health": {
-        "overall_score": 74.13,
+        "overall_score": 73.82,
         "overall_status": "OK",
         "phase3_readiness": 90.0,
         "warnings_count": 1,

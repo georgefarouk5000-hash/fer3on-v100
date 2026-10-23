@@ -1,24 +1,8 @@
 {
-  "XGBoost": {
-    "model_name": "XGBoost",
-    "version": "unknown",
-    "created_date": "2026-06-14T14:51:22.273254Z",
-    "feature_count": 22,
-    "training_trades": 0,
-    "status": "MISSING"
-  },
-  "Neural Network": {
-    "model_name": "Neural Network",
-    "version": "unknown",
-    "created_date": "2026-06-14T14:51:22.286345Z",
-    "feature_count": 22,
-    "training_trades": 0,
-    "status": "LOADED"
-  },
   "RL Model": {
     "model_name": "RL Model",
     "version": "unknown",
-    "created_date": "2026-09-02T17:45:03.574726Z",
+    "created_date": "2026-10-23T05:41:59.108453Z",
     "feature_count": 22,
     "training_trades": 0,
     "status": "MISSING",
@@ -27,7 +11,7 @@
   "XGBoost Model": {
     "model_name": "XGBoost Model",
     "version": "unknown",
-    "created_date": "2026-09-02T17:45:03.255473Z",
+    "created_date": "2026-10-23T05:41:59.409262Z",
     "feature_count": 22,
     "training_trades": 0,
     "status": "MISSING",
@@ -36,19 +20,19 @@
   "XGBoost Scaler": {
     "model_name": "XGBoost Scaler",
     "version": "unknown",
-    "created_date": "2026-09-02T17:45:03.369720Z",
+    "created_date": "2026-10-23T05:41:59.074858Z",
     "feature_count": 22,
     "training_trades": 0,
-    "status": "LOADED",
-    "file_path": "data/models/xgb_scaler_sklearn.pkl"
+    "status": "MISSING",
+    "file_path": "data/models/xgb_scaler.pkl"
   },
   "Neural Model": {
     "model_name": "Neural Model",
     "version": "unknown",
-    "created_date": "2026-09-02T17:45:03.511477Z",
+    "created_date": "2026-10-23T05:41:59.094330Z",
     "feature_count": 22,
     "training_trades": 0,
-    "status": "LOADED",
+    "status": "MISSING",
     "file_path": "data/models/nn_model.pkl"
   }
 }

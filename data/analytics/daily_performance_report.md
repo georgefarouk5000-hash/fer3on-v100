@@ -1,12 +1,12 @@
 # DAILY PERFORMANCE REPORT
 
-- Total Trades: 150
-- Win Rate: 49.3%
-- Total Profit: -377.6
-- Profit Factor: 0.83
-- Max Drawdown: 665.09
-- Avg Win: 25.38
-- Avg Loss: -29.68
-- Best Trade: 301.1
-- Worst Trade: -94.8
+- Total Trades: 130
+- Win Rate: 44.6%
+- Total Profit: -331.41
+- Profit Factor: 0.66
+- Max Drawdown: 478.28
+- Avg Win: 11.09
+- Avg Loss: -13.54
+- Best Trade: 45.27
+- Worst Trade: -76.92
 - Streak: -
