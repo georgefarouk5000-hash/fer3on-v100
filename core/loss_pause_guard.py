@@ -22,7 +22,14 @@ import json
 import os
 import time
 import threading
+from datetime import datetime, time as datetime_time, timezone
 from typing import Optional
+from zoneinfo import ZoneInfo
+
+
+_CAIRO_TIMEZONE = ZoneInfo("Africa/Cairo")
+_WEEKLY_POSITION_CLOSE_TIME = datetime_time(22, 0)
+_WEEKLY_MARKET_CLOSE_TIME = datetime_time(23, 0)
 
 
 try:
@@ -47,6 +54,29 @@ _STATE_PATH = os.path.join('data', 'memory', 'loss_pause_guard.json')
 # HIGH FIX #8: Thread-safe pause guard — prevent race when SMC & runners
 # both check evaluate_loss_pause() and decide to activate pause simultaneously
 _pause_guard_lock = threading.RLock()
+
+
+def is_weekly_market_close_blocked(now: Optional[datetime] = None) -> bool:
+    current_time = now or datetime.now(timezone.utc)
+    if current_time.tzinfo is None:
+        raise ValueError("now must be timezone-aware")
+    cairo_time = current_time.astimezone(_CAIRO_TIMEZONE)
+    return cairo_time.weekday() in (5, 6) or (
+        cairo_time.weekday() == 4
+        and cairo_time.time() >= _WEEKLY_POSITION_CLOSE_TIME
+    )
+
+
+def is_weekly_close_liquidation_window(now: Optional[datetime] = None) -> bool:
+    current_time = now or datetime.now(timezone.utc)
+    if current_time.tzinfo is None:
+        raise ValueError("now must be timezone-aware")
+    cairo_time = current_time.astimezone(_CAIRO_TIMEZONE)
+    return (
+        cairo_time.weekday() == 4
+        and _WEEKLY_POSITION_CLOSE_TIME <= cairo_time.time()
+        and cairo_time.time() < _WEEKLY_MARKET_CLOSE_TIME
+    )
 
 
 def _ensure_state_dir() -> None:

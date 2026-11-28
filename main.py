@@ -1871,6 +1871,42 @@ def main():
             counter += 1
             loop_start = time.time()
             now = datetime.now(timezone.utc)
+            from core.loss_pause_guard import is_weekly_market_close_blocked
+            weekly_market_close_blocked = is_weekly_market_close_blocked(now)
+            if weekly_market_close_blocked:
+                try:
+                    from core.weekly_close_manager import close_bot_positions_for_weekly_close
+                    weekly_close_result = close_bot_positions_for_weekly_close(
+                        symbol=SYMBOL,
+                        now=now,
+                        mt5_module=mt5,
+                        mt5_available=MT5_AVAILABLE,
+                    )
+                    if (
+                        weekly_close_result.get("closed_positions")
+                        or weekly_close_result.get("cancelled_orders")
+                        or weekly_close_result.get("errors")
+                        or weekly_close_result.get("report_unresolved")
+                    ):
+                        print(
+                            "[WEEKLY_CLOSE]"
+                            f" closed={weekly_close_result.get('closed_positions', 0)}"
+                            f" cancelled_pending={weekly_close_result.get('cancelled_orders', 0)}"
+                            f" remaining={weekly_close_result.get('remaining_positions', [])}"
+                            f" errors={weekly_close_result.get('errors', [])}"
+                        )
+                except Exception as weekly_close_error:
+                    print(
+                        "[WEEKLY_CLOSE] execution failed:"
+                        f" {type(weekly_close_error).__name__}: {weekly_close_error}"
+                    )
+                print(
+                    "WEEKLY_MARKET_CLOSE_BLOCK | "
+                    "new entries are blocked; bot positions are liquidated "
+                    "Friday 22:00-23:00 Cairo"
+                )
+                time.sleep(CHECK_INTERVAL)
+                continue
             tick = mt5.symbol_info_tick(SYMBOL) if mt5 is not None else None
 
             try:
