@@ -26,17 +26,15 @@
 # because there is only one place the computation happens.
 #
 # Pipeline (always in this order):
-#   1. SL: broker-min-stop floor, then MAX_SL_DISTANCE_DOLLARS account-size
-#      cap (see settings.py for the full reasoning).
+#   1. SL: broker-min-stop floor. Structural stops keep their selected swing
+#      distance without an application price cap; risk-based sizing remains
+#      responsible for rejecting an oversized position.
 #   2. TP: rescaled to preserve the risk:reward ratio the adaptive engine
 #      actually chose (tp_dist_raw / sl_dist_raw), reapplied to the REAL
 #      (post-cap) SL. This is what keeps TP proportional to what is truly
 #      at risk instead of a stop distance that got capped away.
-#   3. TP: optional secondary ATR sanity ceiling, per-strategy
-#      (get_tp_cap_multiplier / get_tp_sl_multiplier). Runs AFTER step 2's
-#      rescale, on top of it — belt-and-suspenders against a pathological
-#      RR (e.g. a corrupted higher-timeframe structure target), never the
-#      primary mechanism and never allowed to push TP below the real SL.
+#   3. TP: optional secondary ATR sanity ceiling for non-structural targets.
+#      Confirmed structural targets retain their selected market level.
 #   4. tp_tiers (the TP1/TP2/TP3 multi-TP ladder): each tier already carries
 #      its own fixed `rr` from MULTI_TP_PROFILE, so its distance/price are
 #      recomputed directly from that `rr` and the FINAL sl — not scaled by
@@ -95,7 +93,8 @@ def finalize_sl_tp(
     actually be sent to the broker, plus a rescaled tp_tiers ladder for
     logging/analytics. This is the single source of truth — every caller
     that builds an order request, and execute_trade itself, must call this
-    instead of re-deriving SL/TP independently.
+    instead of re-deriving SL/TP independently. Structural targets are not
+    shortened by the optional ATR ceiling.
     """
     # Local import to match the existing pattern in this codebase (avoids an
     # import-time MT5 dependency / circular import at module load).
@@ -129,8 +128,8 @@ def finalize_sl_tp(
     # Preserve the raw values for RR and diagnostics before applying policy.
     original_sl_dist_raw = sl_dist_raw
 
-    # STEP 1 — SL: apply the active strategy's context-aware cap before
-    # broker enforcement.
+    # STEP 1 — structural stops retain the selected swing distance for every
+    # strategy; conventional stops continue to obey strategy/account caps.
     preserve_structural_distance = bool(structural_stop)
     effective_sl_cap = float(MAX_SL_DISTANCE_DOLLARS)
     if preserve_structural_distance:
@@ -157,13 +156,6 @@ def finalize_sl_tp(
     tp_valid = tp_dist_raw is not None and tp_dist_raw > 0
     if not tp_valid and stop_valid:
         stop_reason = "INVALID_TP_DISTANCE"
-    if (
-        preserve_structural_distance
-        and stop_valid
-        and float(sl_dist_raw) < required_minimum
-    ):
-        stop_valid = False
-        stop_reason = "STRUCTURAL_STOP_BELOW_BROKER_MINIMUM"
     if not preserve_structural_distance and required_minimum > effective_sl_cap:
         stop_valid = False
         stop_reason = "BROKER_MINIMUM_EXCEEDS_SL_CAP"
@@ -174,6 +166,9 @@ def finalize_sl_tp(
         structural_stop=structural_stop,
         preserve_structural_distance=preserve_structural_distance,
     )
+    if preserve_structural_distance and sl_dist_final < required_minimum:
+        stop_valid = False
+        stop_reason = "STRUCTURAL_STOP_BELOW_BROKER_MINIMUM"
     if not preserve_structural_distance and sl_dist_final > effective_sl_cap:
         if stop_valid:
             stop_valid = False
@@ -237,7 +232,8 @@ def finalize_sl_tp(
         "tp_dist": tp_dist_final,
         "tp_tiers": tp_tiers_final,
         "rr": round(tp_dist_final / sl_dist_final, 2) if sl_dist_final else 0.0,
-        "sl_cap": effective_sl_cap,
+        "sl_cap": effective_sl_cap if not preserve_structural_distance else None,
+        "sl_cap_applied": not preserve_structural_distance,
         "required_minimum_sl": round(required_minimum, 5),
         "stop_valid": stop_valid,
         "stop_reason": stop_reason,
