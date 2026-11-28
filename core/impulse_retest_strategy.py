@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, Sequence
+
+from core.structural_stop import latest_confirmed_m15_stop
 
 
 STRATEGY_ID = "IMPULSE_RETEST"
@@ -16,6 +18,45 @@ MIN_CONFIRMATION_BODY_ATR = 0.20
 STOP_BUFFER_ATR = 0.15
 MIN_REWARD_RISK = 1.20
 TARGET_RR = 2.50
+
+
+def apply_m15_structural_stop(
+    candidate: "ImpulseRetestCandidate",
+    closed_rates: Sequence[Any],
+) -> tuple["ImpulseRetestCandidate | None", str]:
+    """Replace the impulse stop with the latest confirmed M15 pivot."""
+    atr_value = candidate.atr_at_impulse
+    stop_plan = latest_confirmed_m15_stop(
+        closed_rates,
+        signal=candidate.signal,
+        entry_price=candidate.entry_price,
+        atr=atr_value,
+        buffer_atr=STOP_BUFFER_ATR,
+    )
+    if stop_plan is None:
+        return None, "NO_CONFIRMED_M15_STRUCTURAL_STOP"
+
+    risk_distance = abs(candidate.entry_price - stop_plan.stop_price)
+    if risk_distance <= 0:
+        return None, "INVALID_STOP_GEOMETRY"
+
+    target = (
+        candidate.entry_price + candidate.reward_risk * risk_distance
+        if candidate.signal == "BUY"
+        else candidate.entry_price - candidate.reward_risk * risk_distance
+    )
+    return (
+        replace(
+            candidate,
+            stop_price=stop_plan.stop_price,
+            target_price=target,
+            risk_distance=risk_distance,
+            reward_distance=abs(target - candidate.entry_price),
+            stop_anchor_time=stop_plan.anchor_time or candidate.impulse_bar_time,
+            stop_anchor_price=stop_plan.anchor_price,
+        ),
+        "M15_STRUCTURAL_STOP_TARGET_CONFIRMED",
+    )
 
 
 @dataclass(frozen=True)
