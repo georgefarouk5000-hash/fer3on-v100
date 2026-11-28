@@ -63,7 +63,7 @@ SHADOW_CANDIDATES_PATH = os.path.join(PHASE2_SHADOW_DIR, "shadow_calibration_can
 @dataclass
 class ShadowBucketMetrics:
     bucket_type: str        # "strategy" / "session" / "regime"
-    bucket_key: str         # e.g. "SCALP", "LONDON", "TRENDING"
+    bucket_key: str         # e.g. "SMC", "LONDON", "TRENDING"
     total_trades: int
     win_rate: float
     expectancy: float

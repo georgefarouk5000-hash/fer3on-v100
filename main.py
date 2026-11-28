@@ -2,13 +2,20 @@ import os
 import sys
 import time
 import threading
+import math
+from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Optional
+
+from core.env_utils import load_project_env
+
+load_project_env(__file__)
 
 from core.main_helpers import (
     build_market_snapshot_hash as _build_market_snapshot_hash,
     derive_signal as _derive_signal_helper,
     get_rate_close as _get_rate_close_helper,
+    rates_to_candles as _rates_to_candles_helper,
     smc_strength_from_details as _smc_strength_from_details_helper,
 )
 
@@ -28,8 +35,7 @@ from core.fer3on_decision_authority import (
 )
 
 # =============================================================================
-# PHASE 2 — Unified Decision Authority for All Strategies
-# Processes SMC, SCALP, MICRO, DAILY through single unified authority
+# PHASE 2 — Unified Decision Authority for the primary entry path
 # =============================================================================
 try:
     from core.phase2_unified_authority import get_unified_authority
@@ -43,13 +49,25 @@ except Exception as _phase2_import_err:
 # Ranks opportunities EXCELLENT→GOOD→FAIR→WEAK for selective sizing
 # =============================================================================
 try:
-    from core.opportunity_allocator import rank_opportunity, apply_sizing
+    from core.opportunity_allocator import (
+        rank_opportunity,
+        apply_sizing,
+        effective_risk_adjustment,
+    )
     _PHASE5_ALLOCATOR_AVAILABLE = True
 except Exception as _phase5_import_err:
     _PHASE5_ALLOCATOR_AVAILABLE = False
     print(f"[PHASE5] Opportunity allocator import warning: {_phase5_import_err}")
 from core.market_regime import detect_market_regime
 from core.market_structure import get_market_structure
+from core.closed_rate_snapshot import closed_rates_asof
+from core.mt5_time import (
+    classify_market_status,
+    describe_mt5_tick,
+    infer_mt5_utc_offset_seconds,
+    mt5_timestamp_to_utc,
+)
+from core.decision_ledger import log_decision
 from core.professional_swing_structure import (
     analyze_swing_structure,
     build_swing_structure_report,
@@ -70,14 +88,17 @@ from core.session_intelligence import (
     get_session_confidence,
 )
 from core.settings import (
-    CHECK_INTERVAL, SMC_MAGIC, SYMBOL, TESTING_MODE_LOT_CAPS, MAX_DAILY_TRADES,
+    BROKER_STOP_LEVEL_FALLBACK, CHECK_INTERVAL, DAILY_MAGIC, DAILY_RUNTIME_ENABLED, IMPULSE_RETEST_MAGIC,
+    IMPULSE_RETEST_RUNTIME_ENABLED, SMC_MAGIC, SYMBOL, TESTING_MODE_LOT_CAPS, MAX_DAILY_TRADES,
+    TSM_MAGIC, TSM_RUNTIME_ENABLED,
+    SMC_RUNTIME_ENABLED,
     BASE_ACCOUNT_BALANCE, MAX_LOT, TRADE_COOLDOWN, ASIA_TRADING_ENABLED,
     OFF_HOURS_MAX_TRADES,
-    LONDON_VOLATILE_BLOCK_ENABLED, LONDON_VOLATILE_START, LONDON_VOLATILE_END,
     MAX_SAME_DIRECTION_POSITIONS,
+    FER3ON_PLUS4_RUNTIME_ENABLED,
     PHASE5_OPPORTUNITY_ALLOCATOR_LIVE_ENABLED,
-    PHASE5_ADVISORY_WEAK_RISK_MULTIPLIER,
     RISK_PER_TRADE_PERCENT, MIN_EFFECTIVE_RISK_PERCENT, MAX_RISK_TOTAL,
+    MIN_RR_RATIO,
     BREAKEVEN_BUFFER_ATR, MULTI_TP_PROFILE,
     SHADOW_ONLY_RUNTIME, SHADOW_RUN_MAX_CYCLES,
     HISTORY_DIR,
@@ -85,7 +106,7 @@ from core.settings import (
     PROACTIVE_OPPORTUNITY_SCAN_INTERVAL,
     TP_ATR_CAP_MULT, TP_SL_MULT,
     get_tp_cap_multiplier, get_tp_sl_multiplier,
-    get_min_sl_dollars,
+    SMC_LIMIT_ORDER_EXPIRY_SECONDS,
 )
 from core.portfolio_risk_authority import (
     evaluate_risk,
@@ -94,18 +115,24 @@ from core.portfolio_risk_authority import (
     reconcile_with_live_positions,
     sync_portfolio_equity,
 )
-from core.strategy_runners import run_scalp_cycle, run_swing_cycle, run_micro_cycle
 from core.startup_check import run_startup_check
 from core.test_mode_manager import get_quota_state
-from core.trade_executor import execute_trade
+from core.trade_executor import (
+    cancel_invalidated_smc_pending_orders,
+    execute_trade,
+    get_filled_volume,
+)
 from core.adaptive_sl_tp_engine import calculate_adaptive_sl_tp
 from core.position_manager import manage_open_positions
 from core.loss_pause_guard import (
     evaluate_loss_pause,
+    is_weekly_market_close_blocked,
     register_trade_result as register_loss_pause_result,
     get_status as get_loss_pause_status,
 )
 from core.watchdog import run_watchdog_cycle
+from core.telegram_bot import check_telegram_health
+from core.trade_identity import magic_from_strategy, strategy_from_magic
 
 # =============================================================================
 # 🌑 SHADOW LEARNING ENGINE + 🎯 MULTI-REGIME ANALYZER
@@ -136,7 +163,11 @@ from ml.feature_engine import extract_live_features
 from ml.ml_orchestrator import ml_evaluate_trade
 from brain.master_brain import get_master_score
 from core.liquidity_intelligence import get_liquidity_bias
-from core.smc_entry_engine import check_smc_entry_sequence
+from core.smc_entry_engine import (
+    check_smc_entry_sequence,
+    get_smc_retest_limit_price,
+    is_smc_limit_entry_passive,
+)
 
 # =============================================================================
 # SMART COUNTER-TRADING ENGINE
@@ -158,7 +189,7 @@ except Exception as _smart_counter_err:
 # =============================================================================
 # PHASE 1B/1E — Signal Snapshot Bridge (Unified for ALL Strategies)
 # Converts dict-based signals to SignalSnapshot contracts (non-breaking)
-# Supports: SMC, SCALP, MICRO, DAILY (SWING)
+# Supports the active SMC and DAILY strategies.
 # =============================================================================
 try:
     from core.phase1b_main_bridge import UnifiedStrategyBridge
@@ -199,8 +230,8 @@ _last_phase3_ml_timestamp: float = 0.0
 # FAIE — Phase-2 spec §5: Shadow-Logging Call Site
 # (docs/FAIE/PHASE_2_SPECIFICATION.md §5 — distinct from the "PHASE 3"
 # Institutional Shadow Architecture above, which is an unrelated sidecar.)
-# Sidecar import — safe lazy load, disabled by default. Never blocks runtime
-# if brain.faie is missing or FAIE_SHADOW_LOGGING_ENABLED is False.
+# Sidecar import — enabled by default, with a per-run environment override.
+# Missing FAIE code or a disabled setting never blocks the runtime.
 # =============================================================================
 try:
     from core.settings import FAIE_SHADOW_LOGGING_ENABLED as _FAIE_SHADOW_LOGGING_ENABLED
@@ -221,6 +252,7 @@ def build_market_snapshot_hash(rates, atr, market_regime, session, confidence_pc
 
 _last_analysis_hash = None
 _last_analysis_time = 0.0
+_resolver_candles_cache = []
 
 # =============================================================================
 # V3.5 PHASE-1 FIX: real per-strategy cooldown tracking.
@@ -231,6 +263,7 @@ _last_analysis_time = 0.0
 _last_trade_time: dict = {}  # strategy -> unix timestamp of last opened trade
 _logged_exit_actions: set[tuple[int, str, str]] = set()
 _virtual_shadow_seen: set[str] = set()
+_virtual_shadow_failed: set[str] = set()
 _off_hours_lock = threading.RLock()
 
 
@@ -241,6 +274,204 @@ def _cooldown_active_for(strategy: str) -> bool:
 
 def _register_trade_opened(strategy: str) -> None:
     _last_trade_time[str(strategy or '').upper()] = time.time()
+
+
+_last_strategy_status: dict[str, tuple[str, ...]] = {}
+_last_strategy_status_at: dict[str, str] = {}
+_mt5_utc_offset_seconds: int | None = None
+_last_mt5_time_status = object()
+_last_tick_signature: tuple | None = None
+_last_tick_change_monotonic: float | None = None
+
+
+def _observe_tick_freshness(tick, monotonic_now: float) -> int | None:
+    global _last_tick_signature, _last_tick_change_monotonic
+
+    if tick is not None:
+        signature = tuple(
+            getattr(tick, field, None)
+            for field in ("time_msc", "time", "bid", "ask")
+        )
+        if signature != _last_tick_signature:
+            _last_tick_signature = signature
+            _last_tick_change_monotonic = monotonic_now
+
+    if _last_tick_change_monotonic is None:
+        return None
+    return max(0, int(monotonic_now - _last_tick_change_monotonic))
+
+
+def _refresh_mt5_utc_offset(tick, now: datetime | None = None) -> int:
+    global _mt5_utc_offset_seconds, _last_mt5_time_status
+
+    inferred_offset = infer_mt5_utc_offset_seconds(
+        tick,
+        utc_now=now,
+    )
+    if inferred_offset is not None:
+        _mt5_utc_offset_seconds = inferred_offset
+        status = ('VALID', inferred_offset)
+    elif _mt5_utc_offset_seconds is not None:
+        status = ('STALE', _mt5_utc_offset_seconds)
+    else:
+        status = ('UNKNOWN', None)
+
+    if status != _last_mt5_time_status:
+        if status[0] == 'UNKNOWN':
+            print(
+                "[MT5_TIME] UTC offset unavailable; using raw MT5 timestamps "
+                "and leaving trading enabled"
+            )
+        elif status[0] == 'STALE':
+            print(
+                f"[MT5_TIME] live tick unavailable or stale; retaining last "
+                f"inferred offset={status[1]:+d}s"
+            )
+        else:
+            print(
+                f"[MT5_TIME] inferred live server offset={status[1]:+d}s; "
+                "bar times are displayed in UTC"
+            )
+        _last_mt5_time_status = status
+    return _mt5_utc_offset_seconds or 0
+
+
+def _log_strategy_status(
+    strategy: str,
+    status: str,
+    reason: str,
+    *,
+    bar_time=None,
+    signal=None,
+    details='',
+) -> None:
+    strategy_name = str(strategy or 'UNKNOWN').upper()
+    status_name = str(status or 'UNKNOWN').upper()
+    reason_text = str(reason or 'UNSPECIFIED')
+    bar_text = (
+        mt5_timestamp_to_utc(bar_time, _mt5_utc_offset_seconds or 0)
+        if bar_time not in (None, '')
+        else ''
+    )
+    signal_text = str(signal or 'NONE').upper()
+    detail_text = str(details or '')
+    fingerprint = (status_name, reason_text, bar_text, signal_text, detail_text)
+    if _last_strategy_status.get(strategy_name) == fingerprint:
+        return
+    _last_strategy_status[strategy_name] = fingerprint
+    decision_time = datetime.now(timezone.utc)
+    decision_time_text = decision_time.isoformat(timespec='seconds')
+    _last_strategy_status_at[strategy_name] = decision_time_text
+    suffix = f" bar={bar_text}" if bar_text else ""
+    detail_suffix = f" details={detail_text}" if detail_text else ""
+    print(
+        f"[STRATEGY_STATUS] time_utc={decision_time_text} "
+        f"strategy={strategy_name} "
+        f"status={status_name} reason={reason_text} "
+        f"signal={signal_text}{suffix}{detail_suffix}"
+    )
+    if not log_decision({
+        "event_type": "STRATEGY_STATUS",
+        "event_time_utc": decision_time_text,
+        "symbol": SYMBOL,
+        "strategy": strategy_name,
+        "stage": "STRATEGY",
+        "decision": status_name,
+        "reason": reason_text,
+        "signal": signal_text,
+        "bar_time_utc": bar_text or None,
+        "details": detail_text or None,
+    }):
+        print(
+            f"[DECISION_LEDGER_WRITE_FAILED] time_utc={decision_time_text} "
+            f"strategy={strategy_name} status={status_name}"
+        )
+
+
+def _print_minute_report(
+    counter: int,
+    now: datetime,
+    tick,
+    tick_error,
+    symbol_info,
+    weekly_market_close_blocked: bool,
+    observed_tick_age_seconds: int | None,
+) -> None:
+    quote_status = describe_mt5_tick(
+        tick,
+        utc_now=now,
+        offset_seconds=_mt5_utc_offset_seconds,
+    )
+    strategy_names = (
+        "SMC",
+        "DAILY",
+        "IMPULSE_RETEST",
+        "TSM",
+        "FER3ON_PLUS4",
+    )
+    strategies = {}
+    for name in strategy_names:
+        fingerprint = _last_strategy_status.get(name)
+        if fingerprint is None:
+            strategies[name] = {
+                "status": "NOT_REPORTED",
+                "reason": "NO_STATUS_YET",
+                "signal": "NONE",
+                "last_decision_utc": None,
+            }
+        else:
+            strategies[name] = {
+                "status": fingerprint[0],
+                "reason": fingerprint[1],
+                "signal": fingerprint[3],
+                "last_decision_utc": _last_strategy_status_at.get(name),
+            }
+
+    mt5_status = "online" if MT5_AVAILABLE else "offline"
+    market_status = classify_market_status(
+        quote_status,
+        observed_tick_age_seconds=observed_tick_age_seconds,
+        trade_mode=getattr(symbol_info, "trade_mode", None),
+        disabled_trade_mode=getattr(mt5, "SYMBOL_TRADE_MODE_DISABLED", None),
+        close_only_trade_mode=getattr(mt5, "SYMBOL_TRADE_MODE_CLOSEONLY", None),
+        full_trade_mode=getattr(mt5, "SYMBOL_TRADE_MODE_FULL", None),
+        weekly_market_close=weekly_market_close_blocked,
+    )
+    quote_line = (
+        f"[MINUTE_REPORT] cycle={counter} "
+        f"time_utc={now.isoformat(timespec='seconds')} "
+        f"symbol={SYMBOL} MT5={mt5_status} market_status={market_status} "
+        f"bid={quote_status['bid']} ask={quote_status['ask']} "
+        f"tick_time_utc={quote_status['tick_time_utc']} "
+        f"tick_age_seconds={quote_status['tick_age_seconds']} "
+        f"observed_tick_age_seconds="
+        f"{observed_tick_age_seconds if observed_tick_age_seconds is not None else 'unknown'}"
+    )
+    if tick is None:
+        quote_line += f" mt5_last_error={tick_error}"
+    print(quote_line)
+    print(
+        "[MINUTE_REPORT] strategies | "
+        + " | ".join(
+            f"{name}={item['status']}:{item['reason']}"
+            f":{item['signal']}@{item['last_decision_utc'] or 'N/A'}"
+            for name, item in strategies.items()
+        )
+    )
+    if not log_decision({
+        "event_type": "MINUTE_REPORT",
+        "event_time_utc": now.isoformat(timespec='seconds'),
+        "symbol": SYMBOL,
+        "stage": "RUNTIME",
+        "decision": "STATUS",
+        "quote": quote_status,
+        "market_status": market_status,
+        "strategies": strategies,
+    }):
+        print(
+            f"[DECISION_LEDGER_WRITE_FAILED] time_utc="
+            f"{now.isoformat(timespec='seconds')} event=MINUTE_REPORT"
+        )
 
 
 # V3.5 PHASE-1: OFF_HOURS daily trade cap — separate from cooldown, counts
@@ -269,7 +500,8 @@ def _register_off_hours_trade() -> None:
 
 def _register_confirmed_close_events(history_sync: dict) -> None:
     """Feed each newly confirmed economic close to the loss guard once."""
-    for event in (history_sync or {}).get('close_events', []) or []:
+    close_events = (history_sync or {}).get('close_events', []) or []
+    for event in sorted(close_events, key=lambda item: str(item.get('timestamp') or '')):
         outcome = str(event.get('result', '') or '').upper()
         if outcome not in {'WIN', 'LOSS'}:
             continue
@@ -320,6 +552,7 @@ def _run_resolvers_cycle(snapshot: dict) -> None:
     Runs every heartbeat to populate rejected_win_rate and entry_plan outcomes.
     NEVER raises — all exceptions swallowed.
     """
+    global _resolver_candles_cache
     try:
         from core.resolver_telemetry import record_cycle
         _telemetry = {
@@ -333,6 +566,7 @@ def _run_resolvers_cycle(snapshot: dict) -> None:
             'rejected_resolved': 0,
             'entry_plans_resolved': 0,
             'exit_actions_logged': 0,
+            'exit_outcomes_resolved': 0,
             'rates_source': 'snapshot',
             'error': None,
         }
@@ -363,25 +597,8 @@ def _run_resolvers_cycle(snapshot: dict) -> None:
             return
         
         # Convert MT5 rates to resolver format
-        candles = []
-        for rate in rates:
-            try:
-                raw_time = getattr(rate, 'time', None)
-                if raw_time is None:
-                    raw_time = getattr(rate, 'timestamp', None)
-                try:
-                    candle_time = datetime.fromtimestamp(
-                        float(raw_time), tz=timezone.utc
-                    ).isoformat()
-                except (TypeError, ValueError, OSError, OverflowError):
-                    candle_time = str(raw_time or '')
-                candles.append({
-                    'time': candle_time,
-                    'high': float(getattr(rate, 'high', 0) or 0),
-                    'low': float(getattr(rate, 'low', 0) or 0),
-                })
-            except Exception:
-                pass
+        candles = _rates_to_candles_helper(rates)
+        _resolver_candles_cache = candles
         
         if len(candles) < 10:
             _telemetry['candles_len'] = len(candles)
@@ -421,7 +638,15 @@ def _run_resolvers_cycle(snapshot: dict) -> None:
         # Resolve/evaluate Phase 3 exit actions for currently open positions.
         # This is advisory only; no order is sent by core.exit_manager.
         try:
-            from core.exit_manager import evaluate_exit, log_exit_action
+            from core.exit_manager import (
+                evaluate_exit,
+                log_exit_action,
+                resolve_exit_outcomes,
+            )
+            _exit_outcomes = resolve_exit_outcomes(candles)
+            _telemetry['exit_outcomes_resolved'] = int(
+                _exit_outcomes.get('resolved', 0) or 0
+            )
             positions = mt5.positions_get(symbol=SYMBOL) if mt5 is not None else None
             if positions is not None:
                 current_tickets = set()
@@ -437,9 +662,10 @@ def _run_resolvers_cycle(snapshot: dict) -> None:
                     )
                     open_time = getattr(position, 'time', None)
                     try:
-                        open_time = datetime.fromtimestamp(
-                            float(open_time), tz=timezone.utc
-                        ).isoformat()
+                        open_time = mt5_timestamp_to_utc(
+                            float(open_time),
+                            _mt5_utc_offset_seconds or 0,
+                        )
                     except (TypeError, ValueError, OSError, OverflowError):
                         open_time = str(open_time or '')
                     result = evaluate_exit(
@@ -452,7 +678,10 @@ def _run_resolvers_cycle(snapshot: dict) -> None:
                                 - float(getattr(position, 'sl', 0) or 0)
                             ),
                             'open_time': open_time,
-                            'strategy': str(getattr(position, 'comment', '') or 'SMC').upper(),
+                            'strategy': strategy_from_magic(
+                                getattr(position, 'magic', None),
+                                default='SMC',
+                            ),
                         },
                         candles,
                         atr=float(snapshot.get('atr', 0) or 0),
@@ -465,7 +694,10 @@ def _run_resolvers_cycle(snapshot: dict) -> None:
                         log_exit_action({
                             'ticket': ticket,
                             'symbol': SYMBOL,
-                            'strategy': str(getattr(position, 'comment', '') or 'SMC').upper(),
+                            'strategy': strategy_from_magic(
+                                getattr(position, 'magic', None),
+                                default='SMC',
+                            ),
                             **result,
                         })
                         _logged_exit_actions.add(dedupe_key)
@@ -558,8 +790,22 @@ def _get_broker_min_stop() -> float:
     return 0
 
 
-def _build_order_request(signal: str, lot: float, sl_dist: float, tp_dist: float, atr: float = None, strategy: str = 'SMC'):
-    tick = mt5.symbol_info_tick(SYMBOL) if mt5 is not None else None
+def _build_order_request(
+    signal: str,
+    lot: float,
+    sl_dist: float,
+    tp_dist: float,
+    atr: float = None,
+    strategy: str = 'SMC',
+    tick=None,
+    structural_stop: bool = False,
+    market_regime: str = None,
+    confidence=1.0,
+    limit_price: Optional[float] = None,
+    structural_target: bool = False,
+):
+    if tick is None:
+        tick = mt5.symbol_info_tick(SYMBOL) if mt5 is not None else None
     symbol_info = mt5.symbol_info(SYMBOL) if mt5 is not None else None
     point = _get_symbol_point()
 
@@ -582,7 +828,18 @@ def _build_order_request(signal: str, lot: float, sl_dist: float, tp_dist: float
         point=point,
         strategy=strategy,
         atr=atr,
+        structural_stop=structural_stop,
+        structural_target=structural_target,
+        market_regime=market_regime,
+        confidence=confidence,
+        entry_price=float(limit_price) if limit_price is not None else 0.0,
+        signal=signal if limit_price is not None else '',
     )
+    if not final.get('valid', False):
+        return {
+            'valid': False,
+            'reason': final.get('stop_reason') or 'INVALID_SL_TP_CONSTRAINTS',
+        }
     sl_dist = final['sl_dist']
     tp_dist = final['tp_dist']
 
@@ -603,7 +860,32 @@ def _build_order_request(signal: str, lot: float, sl_dist: float, tp_dist: float
         except Exception as _tp_log_err:
             print(f'⚠️ TP_CAP_MONITOR_LOG_FAILED (non-fatal): {_tp_log_err}')
 
-    if str(signal).upper() == 'SELL':
+    is_pending = limit_price is not None
+    if is_pending:
+        if str(strategy).upper() != 'SMC':
+            return {'valid': False, 'reason': 'LIMIT_ENTRY_ONLY_SUPPORTED_FOR_SMC'}
+        try:
+            price = float(limit_price)
+        except (TypeError, ValueError):
+            return {'valid': False, 'reason': 'INVALID_LIMIT_ENTRY_PRICE'}
+        if price <= 0:
+            return {'valid': False, 'reason': 'INVALID_LIMIT_ENTRY_PRICE'}
+        digits = getattr(symbol_info, 'digits', None) if symbol_info else None
+        if digits is not None:
+            price = round(price, int(digits))
+        if str(signal).upper() == 'SELL':
+            order_type = mt5.ORDER_TYPE_SELL_LIMIT
+            current_price = float(getattr(tick, 'bid', 0.0) or 0.0)
+            sl = round(price + sl_dist, 5)
+            tp = round(price - tp_dist, 5)
+        else:
+            order_type = mt5.ORDER_TYPE_BUY_LIMIT
+            current_price = float(getattr(tick, 'ask', 0.0) or 0.0)
+            sl = round(price - sl_dist, 5)
+            tp = round(price + tp_dist, 5)
+        if not is_smc_limit_entry_passive(signal, price, current_price):
+            return {'valid': False, 'reason': 'SMC_LIMIT_PRICE_NO_LONGER_PASSIVE'}
+    elif str(signal).upper() == 'SELL':
         order_type = mt5.ORDER_TYPE_SELL
         price = float(getattr(tick, 'bid', 0.0) or 0.0)
         # FER3ON FINAL BUGFIX [SLTP-1]: sl_dist/tp_dist are RAW PRICE UNITS
@@ -636,49 +918,59 @@ def _build_order_request(signal: str, lot: float, sl_dist: float, tp_dist: float
     # =================================================================
     # FIXED: نوع الـ filling — IOC بدل RETURN
     # =================================================================
-    filling = getattr(symbol_info, 'filling_mode', None) if symbol_info else None
-    if filling is None or filling not in (0, 1, 2):
-        filling = mt5.ORDER_FILLING_IOC
+    if is_pending:
+        filling = mt5.ORDER_FILLING_RETURN
+    else:
+        filling = getattr(symbol_info, 'filling_mode', None) if symbol_info else None
+        if filling is None or filling not in (0, 1, 2):
+            filling = mt5.ORDER_FILLING_IOC
 
     return {
         'symbol': SYMBOL,
-        'action': mt5.TRADE_ACTION_DEAL,
+        'action': mt5.TRADE_ACTION_PENDING if is_pending else mt5.TRADE_ACTION_DEAL,
         'volume': float(lot),
         'type': order_type,
         'price': price,
         'sl': sl,
         'tp': tp,
         'deviation': 20,
-        'magic': SMC_MAGIC,
-        'comment': 'F3V3FIXED',
-        'type_time': mt5.ORDER_TIME_GTC,
+        'magic': magic_from_strategy(
+            strategy,
+            fallback=DAILY_MAGIC if str(strategy).upper() == 'DAILY' else SMC_MAGIC,
+        ),
+        'comment': f'F3-{str(strategy).upper()}',
+        'type_time': (
+            mt5.ORDER_TIME_SPECIFIED if is_pending else mt5.ORDER_TIME_GTC
+        ),
         'type_filling': filling,
+        **(
+            {'expiration': int(time.time()) + SMC_LIMIT_ORDER_EXPIRY_SECONDS}
+            if is_pending else {}
+        ),
     }
 
 
-def _build_live_snapshot(symbol: str) -> dict:
-    now = datetime.now(timezone.utc)
-
-    # =========================================================================
-    # FER3ON FINAL — LONDON OPEN VOLATILE WINDOW (Hard Block)
-    # Ported from V3.7 main.py (which documented 33% WR on 36 trades, -$178
-    # during 08:00-10:00 UTC London open). Hard block before any other work —
-    # blocks every strategy during this window and saves the regime/structure/
-    # ATR calculations that would otherwise run for a snapshot that's about
-    # to be discarded anyway. See build spec Merge item #2 /
-    # FER3ON_FINAL_CHANGELOG.md [MAIN-1].
-    # =========================================================================
-    if LONDON_VOLATILE_BLOCK_ENABLED and LONDON_VOLATILE_START <= now.hour < LONDON_VOLATILE_END:
+def _build_live_snapshot(symbol: str, strategy: str = 'SMC') -> dict:
+    strategy = str(strategy or 'SMC').strip().upper()
+    if strategy not in {'SMC', 'DAILY'}:
+        return {'ready': False, 'reason': 'UNSUPPORTED_STRATEGY', 'strategy': strategy}
+    if strategy == 'SMC' and not SMC_RUNTIME_ENABLED:
         return {
             'ready': False,
-            'reason': f'LONDON_VOLATILE_WINDOW_BLOCK ({LONDON_VOLATILE_START:02d}:00-{LONDON_VOLATILE_END:02d}:00 UTC)',
-            'tick': mt5.symbol_info_tick(symbol) if mt5 is not None else None,
-            'session': get_session(now.hour),
-            'phase': detect_session_phase(now.hour, now.minute),
+            'reason': 'SMC_DISABLED_PENDING_VALIDATION',
+            'strategy': strategy,
         }
 
+    now = datetime.now(timezone.utc)
+
     tick = mt5.symbol_info_tick(symbol) if mt5 is not None else None
-    rates = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_M5, 0, 120) if mt5 is not None else None
+    mt5_utc_offset = _refresh_mt5_utc_offset(tick, now)
+    rates = mt5.copy_rates_from_pos(
+        symbol,
+        mt5.TIMEFRAME_M5,
+        1,
+        120,
+    ) if mt5 is not None else None
     if rates is None or len(rates) < 30:
         return {
             'ready': False,
@@ -688,21 +980,201 @@ def _build_live_snapshot(symbol: str) -> dict:
             'phase': detect_session_phase(now.hour, now.minute),
         }
 
-    session_name = get_session(now.hour)
-    phase = detect_session_phase(now.hour, now.minute)
-    regime = detect_market_regime(symbol)
+    m15_rates = None
+    h1_rates = None
+    h4_rates = None
+    market_as_of = now
+    if strategy == 'DAILY':
+        m15_rates = mt5.copy_rates_from_pos(
+            symbol, mt5.TIMEFRAME_M15, 1, 121
+        ) if mt5 is not None else None
+        if m15_rates is None or len(m15_rates) < 30:
+            return {
+                'ready': False,
+                'reason': 'DAILY_M15_STOP_RATES_UNAVAILABLE',
+                'strategy': strategy,
+                'tick': tick,
+                'rates': rates,
+            }
+    if strategy == 'SMC':
+        last_m5 = rates[-1]
+        try:
+            decision_time = int(last_m5['time']) + 5 * 60
+        except (KeyError, TypeError, IndexError, ValueError):
+            decision_time = int(getattr(last_m5, 'time')) + 5 * 60
+        rates = closed_rates_asof(
+            rates,
+            timeframe_seconds=5 * 60,
+            decision_time=decision_time,
+        )
+        m15_source = mt5.copy_rates_from_pos(
+            symbol, mt5.TIMEFRAME_M15, 0, 121
+        )
+        h1_source = mt5.copy_rates_from_pos(
+            symbol, mt5.TIMEFRAME_H1, 0, 81
+        )
+        h4_source = mt5.copy_rates_from_pos(
+            symbol, mt5.TIMEFRAME_H4, 0, 61
+        )
+        if m15_source is None or h1_source is None or h4_source is None:
+            return {
+                'ready': False,
+                'reason': 'SMC_CLOSED_MTF_RATES_UNAVAILABLE',
+                'strategy': strategy,
+                'tick': tick,
+                'rates': rates,
+                'session': get_session(now.hour),
+            }
+        m15_rates = closed_rates_asof(
+            m15_source,
+            timeframe_seconds=15 * 60,
+            decision_time=decision_time,
+        )
+        h1_rates = closed_rates_asof(
+            h1_source,
+            timeframe_seconds=60 * 60,
+            decision_time=decision_time,
+        )
+        h4_rates = closed_rates_asof(
+            h4_source,
+            timeframe_seconds=4 * 60 * 60,
+            decision_time=decision_time,
+        )
+        if len(rates) < 30 or len(m15_rates) < 30 or len(h1_rates) < 20 or len(h4_rates) < 10:
+            return {
+                'ready': False,
+                'reason': 'SMC_CLOSED_MTF_RATES_INSUFFICIENT',
+                'strategy': strategy,
+                'tick': tick,
+                'rates': rates,
+                'm15_rates': m15_rates,
+                'h1_rates': h1_rates,
+                'h4_rates': h4_rates,
+                'session': get_session(now.hour),
+            }
+        market_as_of = datetime.fromtimestamp(
+            decision_time - mt5_utc_offset,
+            timezone.utc,
+        )
+
+    session_name = get_session(market_as_of.hour)
+    phase = detect_session_phase(market_as_of.hour, market_as_of.minute)
+    if strategy == 'SMC':
+        regime = detect_market_regime(
+            symbol,
+            rates_m15=m15_rates,
+            rates_h1=h1_rates,
+        )
+        structure = get_market_structure(
+            symbol,
+            rates_h1=h1_rates,
+            rates_h4=h4_rates,
+        )
+        current_price = _get_rate_close(rates[-1])
+        liquidity = get_liquidity_bias(
+            symbol,
+            rates_m15=m15_rates,
+            rates_m5=rates,
+            rates_h1=h1_rates,
+            current_price=current_price,
+            as_of=market_as_of,
+        )
+    else:
+        regime = detect_market_regime(symbol)
+        structure = get_market_structure(symbol)
+        liquidity = get_liquidity_bias(symbol)
     atr = float(calculate_atr(rates) or 0.0)
-    structure = get_market_structure(symbol)
-    liquidity = get_liquidity_bias(symbol)
     current_price = _get_rate_close(rates[-1])
     structure_analysis = analyze_swing_structure(rates, current_price=current_price)
-    signal = _derive_signal(structure_analysis.get('structure_bias', structure.get('bias', 'NEUTRAL')), liquidity.get('bias'))
-    if signal == 'NONE':
-        signal = _derive_signal(structure.get('bias'), liquidity.get('bias'))
+    stop_structure_analysis = structure_analysis
+    stop_structure_atr = atr
+    stop_timeframe = 'M5'
+    structure_rates = rates
+    strategy_atr = atr
+    if strategy == 'SMC':
+        stop_timeframe = 'M15'
+        stop_structure_analysis = analyze_swing_structure(
+            m15_rates,
+            current_price=current_price,
+        )
+        stop_structure_atr = float(calculate_atr(m15_rates) or 0.0)
+        if stop_structure_atr <= 0:
+            return {
+                'ready': False,
+                'reason': 'SMC_M15_STOP_ATR_UNAVAILABLE',
+                'strategy': strategy,
+                'tick': tick,
+                'rates': rates,
+                'session': session_name,
+            }
+    elif strategy == 'DAILY':
+        h4_rates = (
+            mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_H4, 0, 120)
+            if mt5 is not None else None
+        )
+        if h4_rates is None or len(h4_rates) < 31:
+            return {
+                'ready': False,
+                'reason': 'DAILY_H4_STRUCTURE_UNAVAILABLE',
+                'strategy': strategy,
+                'tick': tick,
+                'rates': rates,
+                'session': session_name,
+            }
+        closed_h4_rates = h4_rates[:-1]
+        structure_rates = closed_h4_rates
+        strategy_atr = float(calculate_atr(closed_h4_rates) or 0.0)
+        stop_structure_analysis = analyze_swing_structure(
+            m15_rates,
+            current_price=current_price,
+        )
+        stop_structure_atr = float(calculate_atr(m15_rates) or 0.0)
+        stop_timeframe = 'M15'
+        if strategy_atr <= 0:
+            return {
+                'ready': False,
+                'reason': 'DAILY_H4_ATR_UNAVAILABLE',
+                'strategy': strategy,
+                'tick': tick,
+                'rates': rates,
+                'session': session_name,
+            }
+        if stop_structure_atr <= 0:
+            return {
+                'ready': False,
+                'reason': 'DAILY_M15_STOP_ATR_UNAVAILABLE',
+                'strategy': strategy,
+                'tick': tick,
+                'rates': rates,
+            }
+        structure_analysis = analyze_swing_structure(
+            closed_h4_rates,
+            current_price=current_price,
+        )
+    daily_bias = 'NEUTRAL'
+    if strategy == 'DAILY':
+        try:
+            from core.daily.signal import get_daily_setup
+            signal, daily_bias = get_daily_setup(symbol)
+        except Exception as exc:
+            return {
+                'ready': False,
+                'reason': f'DAILY_SIGNAL_ERROR:{type(exc).__name__}',
+                'strategy': strategy,
+                'tick': tick,
+            }
+    else:
+        signal = _derive_signal(
+            structure_analysis.get('structure_bias', structure.get('bias', 'NEUTRAL')),
+            liquidity.get('bias'),
+        )
+        if signal == 'NONE':
+            signal = _derive_signal(structure.get('bias'), liquidity.get('bias'))
     if signal == 'NONE':
         return {
             'ready': False,
-            'reason': 'NO_DIRECTIONAL_SIGNAL',
+            'reason': 'DAILY_SIGNAL_UNAVAILABLE' if strategy == 'DAILY' else 'NO_DIRECTIONAL_SIGNAL',
+            'strategy': strategy,
             'tick': tick,
             'rates': rates,
             'atr': atr,
@@ -711,7 +1183,27 @@ def _build_live_snapshot(symbol: str) -> dict:
             'phase': phase,
         }
 
-    entry_readiness = evaluate_entry_readiness(structure_analysis, entry_price=current_price)
+    try:
+        live_entry_price = (
+            float(tick.ask if signal == 'BUY' else tick.bid)
+            if tick is not None else 0.0
+        )
+    except (AttributeError, TypeError, ValueError):
+        live_entry_price = 0.0
+    if live_entry_price <= 0:
+        return {
+            'ready': False,
+            'reason': 'ENTRY_PRICE_UNAVAILABLE',
+            'tick': tick,
+            'signal': signal,
+            'structure_analysis': structure_analysis,
+        }
+
+    entry_readiness = (
+        evaluate_entry_readiness(structure_analysis, entry_price=current_price)
+        if strategy == 'SMC'
+        else {'ready': True, 'reason': 'DAILY_D1_H4_CLOSED_BAR_CONFIRMATION'}
+    )
     if not entry_readiness.get('ready', False):
         return {
             'ready': False,
@@ -728,12 +1220,70 @@ def _build_live_snapshot(symbol: str) -> dict:
             'entry_readiness': entry_readiness,
         }
 
-    candle = check_candle_trigger(symbol, signal, 'SMC', rates=rates)
-    smc_confirmed, entry_grade, smc_details = check_smc_entry_sequence(symbol, signal)
+    candle = check_candle_trigger(
+        symbol,
+        signal,
+        strategy,
+        rates=rates,
+        rates_m15=m15_rates,
+    )
+    if strategy == 'SMC':
+        smc_confirmed, entry_grade, smc_details = check_smc_entry_sequence(
+            symbol,
+            signal,
+            rates_h1=h1_rates,
+            rates_m5=rates,
+            rates_m15=m15_rates,
+            higher_timeframe_bias=structure.get('bias'),
+        )
+        if not smc_confirmed:
+            return {
+                'ready': False,
+                'reason': 'SMC_ENTRY_NOT_CONFIRMED',
+                'strategy': strategy,
+                'signal': signal,
+                'tick': tick,
+                'rates': rates,
+                'atr': atr,
+                'market_regime': regime,
+                'session': session_name,
+                'phase': phase,
+                'structure': structure,
+                'structure_analysis': structure_analysis,
+                'smc_details': smc_details,
+                'entry_grade': entry_grade,
+            }
+        current_quote = float(tick.ask if signal == 'BUY' else tick.bid)
+        smc_limit_price = get_smc_retest_limit_price(signal, smc_details)
+        if smc_limit_price is None:
+            return {
+                'ready': False,
+                'reason': 'SMC_RETEST_ZONE_UNAVAILABLE',
+                'strategy': strategy,
+                'signal': signal,
+                'tick': tick,
+                'smc_details': smc_details,
+            }
+        if not is_smc_limit_entry_passive(signal, smc_limit_price, current_quote):
+            return {
+                'ready': False,
+                'reason': 'SMC_LIMIT_PRICE_NOT_PASSIVE',
+                'strategy': strategy,
+                'signal': signal,
+                'tick': tick,
+                'smc_details': smc_details,
+            }
+        live_entry_price = smc_limit_price
+    else:
+        smc_confirmed = True
+        entry_grade = 'DAILY_D1_H4_CONFIRMED'
+        smc_details = {'grade_score': 75.0, 'conditions_met': 3}
+        smc_limit_price = None
     smc_strength = _smc_strength_from_details(smc_details)
-    session_history = get_session_confidence(now.hour)
+    session_history = get_session_confidence(market_as_of.hour)
     session_score = compute_session_intelligence_score(phase, session_history, signal)
-    daily_bias = structure.get('bias', 'NEUTRAL')
+    if strategy == 'SMC':
+        daily_bias = structure.get('bias', 'NEUTRAL')
     mtf_direction = daily_bias if daily_bias in {'BUY', 'SELL'} else signal
     mtf_strength = 3 if structure.get('mtf_aligned') else 2 if daily_bias in {'BUY', 'SELL'} else 0
 
@@ -753,7 +1303,7 @@ def _build_live_snapshot(symbol: str) -> dict:
         }
 
     confidence = get_confidence_v2(
-        strategy='SMC',
+        strategy=strategy,
         signal=signal,
         market_regime=regime,
         mtf_direction=mtf_direction,
@@ -796,7 +1346,7 @@ def _build_live_snapshot(symbol: str) -> dict:
     quality_gate = evaluate_quality_gate(
         quality_score=quality_score,
         confidence_pct=confidence.get('pct', 0),
-        strategy='SMC',
+        strategy=strategy,
         session=session_name,
         smc_entry_confirmed=bool(smc_confirmed),
         candle_trigger_confirmed=bool(candle.get('confirmed')),
@@ -805,7 +1355,7 @@ def _build_live_snapshot(symbol: str) -> dict:
         ml_score=50,
     )
 
-    brain = get_master_score('SMC', regime, session_name)
+    brain = get_master_score(strategy, regime, session_name)
 
     broker_min = _get_broker_min_stop()
     execution = {
@@ -819,8 +1369,8 @@ def _build_live_snapshot(symbol: str) -> dict:
         float(structure_analysis.get('structure_strength', 0.0) or 0.0) / 100.0,
     )
     adaptive = calculate_adaptive_sl_tp(
-        atr=atr,
-        strategy='SMC',
+        atr=strategy_atr,
+        strategy=strategy,
         lot=lot if 'lot' in locals() else 0.01,
         confidence=confidence.get('pct', 0) / 100.0,
         quality_score=quality_score,
@@ -832,10 +1382,33 @@ def _build_live_snapshot(symbol: str) -> dict:
         spread=execution.get('spread_pts', 0),
         execution_grade=execution.get('grade', 'B'),
         broker_stop_level=broker_min,
-        broker_stop_fallback=0.0,
-        min_sl=get_min_sl_dollars(),  # [REARCH-1]: single source of truth, see core/settings.py
+        broker_stop_fallback=BROKER_STOP_LEVEL_FALLBACK * _get_symbol_point(),
+        min_sl=0.0,
+        entry_price=live_entry_price,
+        signal=signal,
         structure_analysis=structure_analysis,
+        stop_structure_analysis=stop_structure_analysis,
+        structure_atr=stop_structure_atr,
+        stop_timeframe=stop_timeframe,
+        require_structural_stop=True,
     )
+    if not adaptive.get('stop_valid', False):
+        print(
+            f"🛑 STRUCTURAL_STOP_REJECTED | reason={adaptive.get('stop_reason')}"
+            f" source={adaptive.get('selected_stop_source')}"
+            f" candidate={adaptive.get('sl_distance')}"
+        )
+        return {
+            'ready': False,
+            'reason': adaptive.get('stop_reason') or 'INVALID_STOP_DISTANCE',
+            'tick': tick,
+            'signal': signal,
+            'atr': atr,
+            'market_regime': regime,
+            'session': session_name,
+            'structure_analysis': structure_analysis,
+            'adaptive_sltp': adaptive,
+        }
     sl_dist = adaptive['sl_distance']
     tp_dist = adaptive['tp_distance']
 
@@ -844,7 +1417,7 @@ def _build_live_snapshot(symbol: str) -> dict:
         signal=signal,
         sl_dist=sl_dist,
         tp_dist=tp_dist,
-        atr=atr,
+        atr=strategy_atr,
         liquidity_map={
             'liquidity_score': liquidity.get('score', 0),
             'direction': 'UP' if liquidity.get('bias') == 'BUY' else 'DOWN' if liquidity.get('bias') == 'SELL' else 'NEUTRAL',
@@ -852,13 +1425,13 @@ def _build_live_snapshot(symbol: str) -> dict:
         },
         session=session_name,
         quality_score=quality_score,
-        strategy='SMC',
+        strategy=strategy,
         market_regime=regime,
     )
 
     features_array, feature_record = extract_live_features(
         symbol=symbol,
-        strategy='SMC',
+        strategy=strategy,
         signal=signal,
         market_regime=regime,
         session=session_name,
@@ -871,7 +1444,7 @@ def _build_live_snapshot(symbol: str) -> dict:
         spread_pts=execution.get('spread_pts', 0),
         mtf_strength=mtf_strength,
         mtf_structural=1 if structure.get('mtf_aligned') else 0,
-        atr=atr,
+        atr=strategy_atr,
         key_levels={
             'PDH': liquidity.get('asian_high', 0),
             'PDL': liquidity.get('asian_low', 0),
@@ -894,7 +1467,7 @@ def _build_live_snapshot(symbol: str) -> dict:
     quality_gate = evaluate_quality_gate(
         quality_score=quality_score,
         confidence_pct=confidence.get('pct', 0),
-        strategy='SMC',
+        strategy=strategy,
         session=session_name,
         smc_entry_confirmed=bool(smc_confirmed),
         candle_trigger_confirmed=bool(candle.get('confirmed')),
@@ -903,14 +1476,24 @@ def _build_live_snapshot(symbol: str) -> dict:
         ml_score=ml_result.get('ml_score', 50),
     )
 
-    structural_targets = select_structural_targets(structure_analysis, entry_price=current_price, signal=signal)
+    structural_targets = select_structural_targets(
+        structure_analysis,
+        entry_price=live_entry_price,
+        signal=signal,
+    )
     swing_report = build_swing_structure_report(
         structure_analysis,
-        entry_price=current_price,
+        entry_price=live_entry_price,
         signal=signal,
         stop_distance=sl_dist,
         tp_distance=tp_dist,
         final_rr=adaptive.get('risk_reward', 0.0),
+        stop_source=adaptive.get('selected_stop_source'),
+        stop_anchor=adaptive.get('selected_stop_anchor'),
+        stop_reason=adaptive.get('stop_selection_reason'),
+        stop_buffer=adaptive.get('structure_buffer'),
+        target_source=adaptive.get('target_source'),
+        target_price=adaptive.get('target_price'),
     )
     print(swing_report)
 
@@ -930,13 +1513,13 @@ def _build_live_snapshot(symbol: str) -> dict:
             'reason': 'ACCOUNT_BALANCE_UNAVAILABLE',
             'tick': tick,
         }
-    position_limits = evaluate_position_limits(strategy='SMC', current_positions=current_positions, total_positions=total_positions)
+    position_limits = evaluate_position_limits(strategy=strategy, current_positions=current_positions, total_positions=total_positions)
     balance = live_balance
     loss_limits = get_loss_limits_status(balance=balance)
     risk_limits_hit = not position_limits.get('allowed', True) or loss_limits.get('daily_used', 0) >= loss_limits.get('daily_limit', 0) or loss_limits.get('weekly_used', 0) >= loss_limits.get('weekly_limit', 0)
 
     ctx = build_decision_context(
-        strategy='SMC',
+        strategy=strategy,
         signal=signal,
         symbol=symbol,
         quality_score=quality_score,
@@ -959,30 +1542,38 @@ def _build_live_snapshot(symbol: str) -> dict:
         market_regime=regime,
         session_score=session_score,
         risk_limits_hit=risk_limits_hit,
-        cooldown_active=_cooldown_active_for('SMC'),
+        cooldown_active=_cooldown_active_for(strategy),
         market_unsafe=regime == 'CRISIS',
         daily_loss_capped=loss_limits.get('daily_used', 0) >= loss_limits.get('daily_limit', 0),
         emergency_stop=False,
         spread_ratio=execution.get('spread_pct', 0),
-        atr_sufficient=atr >= 1.0,
+        atr_sufficient=strategy_atr >= 1.0,
         rr_ratio=execution.get('rr_ratio', 0),
         ml_score=ml_result.get('ml_score', 50),
         ml_rl_action=ml_result.get('rl_action', 'PASS'),
         memory_score=brain.get('memory_score', brain.get('history_score', 50)),
         dna_score=brain.get('dna_score', 50),
-        # §3.2 Institutional Session Engine — reuse the exact same UTC
-        # timestamp already used above for session_name/phase, rather than
-        # letting build_decision_context() call datetime.now() again a few
-        # lines later (functionally equivalent, this is just exact).
-        hour=now.hour,
-        minute=now.minute,
+        # Keep session context on the same closed-bar cutoff as the analysis.
+        hour=market_as_of.hour,
+        minute=market_as_of.minute,
     )
+
+    last_structure_rate = structure_rates[-1]
+    decision_bar_time = getattr(last_structure_rate, 'time', None)
+    if decision_bar_time is None:
+        try:
+            decision_bar_time = last_structure_rate['time']
+        except (KeyError, TypeError, IndexError, ValueError):
+            decision_bar_time = ''
 
     return {
         'ready': True,
+        'strategy': strategy,
         'tick': tick,
         'rates': rates,
-        'atr': atr,
+        'decision_bar_time': decision_bar_time,
+        'atr': strategy_atr,
+        'management_atr': atr,
         'market_regime': regime,
         'session': session_name,
         'phase': phase,
@@ -1007,30 +1598,1786 @@ def _build_live_snapshot(symbol: str) -> dict:
         'position_limits': position_limits,
         'loss_limits': loss_limits,
         'balance': balance,
-        'entry_price': float(current_price or 0),
+        'entry_price': live_entry_price,
+        'entry_order_type': 'LIMIT' if strategy == 'SMC' else 'MARKET',
         'sl_dist': sl_dist,
         'tp_dist': tp_dist,
+        'tp_tiers': adaptive.get('tp_tiers'),
+        'adaptive_sltp': adaptive,
+        'tp_target_price': adaptive.get('target_price'),
+        'tp_target_source': adaptive.get('target_source'),
         'entry_readiness': entry_readiness,
         'structural_targets': structural_targets,
         'swing_structure_report': swing_report,
     }
 
 
-def trigger_parallel_strategy_runners(snapshot: dict, *, allow_execution: bool = True, enabled_strategies: dict | None = None) -> dict:
-    """Run the live SCALP/SWING/MICRO strategy runners in parallel for the
-    current market snapshot. The result is advisory-only and never blocks the
-    primary SMC decision path; it simply forces the real runtime wiring that
-    Phase 1E docs claimed existed.
-    """
-    from runtime.strategy_dispatcher import dispatch_secondary_strategies
-    return dispatch_secondary_strategies(
-        snapshot,
-        allow_execution=allow_execution,
-        enabled_strategies=enabled_strategies,
-        runners={
-            'SCALP': run_scalp_cycle,
-            'SWING': run_swing_cycle,
-            'MICRO': run_micro_cycle,
+def _select_strategy_snapshot(
+    symbol: str,
+    snapshot: dict,
+    *,
+    recommended_strategy: str = 'SMC',
+    recommendation_confidence: float = 0.0,
+) -> dict:
+    """Route a valid Daily candidate only through the explicitly enabled path."""
+    if not DAILY_RUNTIME_ENABLED:
+        _log_strategy_status('DAILY', 'DISABLED', 'DAILY_RUNTIME_DISABLED')
+        return snapshot
+
+    current_strategy = str(snapshot.get('strategy') or 'SMC').upper()
+    try:
+        recommendation_confidence = float(recommendation_confidence or 0.0)
+    except (TypeError, ValueError):
+        recommendation_confidence = 0.0
+
+    should_try_daily = (
+        not snapshot.get('ready')
+        and snapshot.get('reason') in {
+            'NO_DIRECTIONAL_SIGNAL',
+            'STRUCTURE_NOT_READY',
+            'SMC_DISABLED_PENDING_VALIDATION',
+        }
+    ) or (
+        snapshot.get('ready')
+        and current_strategy != 'DAILY'
+        and str(recommended_strategy or '').upper() == 'DAILY'
+        and recommendation_confidence >= 0.7
+    )
+    if not should_try_daily:
+        _log_strategy_status('DAILY', 'NOT_SELECTED', 'ROUTER_CONDITIONS_NOT_MET')
+        return snapshot
+
+    try:
+        daily_snapshot = _build_live_snapshot(symbol, strategy='DAILY')
+    except Exception as error:
+        _log_strategy_status(
+            'DAILY',
+            'ERROR',
+            f'SNAPSHOT_ERROR:{type(error).__name__}',
+        )
+        print(f'⚠️ DAILY_SNAPSHOT_ERROR (non-fatal): {error}')
+        return snapshot
+
+    if daily_snapshot.get('ready') is True:
+        _log_strategy_status(
+            'DAILY',
+            'READY',
+            'DAILY_CANDIDATE_READY',
+            bar_time=daily_snapshot.get('decision_bar_time'),
+            signal=daily_snapshot.get('signal'),
+        )
+        return daily_snapshot
+    _log_strategy_status(
+        'DAILY',
+        'WAIT',
+        daily_snapshot.get('reason', 'NO_DAILY_CANDIDATE'),
+        bar_time=daily_snapshot.get('decision_bar_time'),
+        signal=daily_snapshot.get('signal'),
+    )
+    if snapshot.get('ready'):
+        print(
+            "[STRATEGY_ROUTER] DAILY recommendation ignored; "
+            f"candidate unavailable: {daily_snapshot.get('reason', 'UNKNOWN')}"
+        )
+    return snapshot
+
+
+def _finalized_reward_risk(entry_price, stop_price, target_price):
+    try:
+        entry = float(entry_price)
+        stop = float(stop_price)
+        target = float(target_price)
+    except (TypeError, ValueError):
+        return 0.0
+    if not all(math.isfinite(value) for value in (entry, stop, target)):
+        return 0.0
+    risk = abs(entry - stop)
+    reward = abs(target - entry)
+    if risk <= 0 or reward <= 0:
+        return 0.0
+    return reward / risk
+
+
+_last_impulse_retest_bar_time = None
+
+
+def _run_impulse_retest(symbol: str) -> None:
+    """Evaluate IMPULSE_RETEST independently on any connected MT5 account."""
+    global _last_impulse_retest_bar_time
+
+    if not IMPULSE_RETEST_RUNTIME_ENABLED:
+        _log_strategy_status('IMPULSE_RETEST', 'DISABLED', 'RUNTIME_FLAG_FALSE')
+        return
+    from core.trading_execution import trading_execution_status
+
+    trading_allowed, trading_reason = trading_execution_status()
+    if not trading_allowed:
+        _log_strategy_status('IMPULSE_RETEST', 'BLOCKED', trading_reason)
+        print(f"IMPULSE_RETEST order path blocked: {trading_reason}")
+        return
+    if not MT5_AVAILABLE or mt5 is None:
+        _log_strategy_status('IMPULSE_RETEST', 'BLOCKED', 'MT5_UNAVAILABLE')
+        return
+
+    m15_rates = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_M15, 1, 120)
+    if m15_rates is None or len(m15_rates) < 18:
+        _log_strategy_status(
+            'IMPULSE_RETEST',
+            'WAIT',
+            'CLOSED_M15_RATES_UNAVAILABLE',
+        )
+        print("IMPULSE_RETEST skipped: CLOSED_M15_RATES_UNAVAILABLE")
+        return
+    decision_bar_time = int(m15_rates[-1]["time"])
+    if decision_bar_time == _last_impulse_retest_bar_time:
+        _log_strategy_status(
+            'IMPULSE_RETEST',
+            'WAIT',
+            'WAITING_FOR_NEW_M15_BAR',
+            bar_time=decision_bar_time,
+        )
+        return
+    _last_impulse_retest_bar_time = decision_bar_time
+
+    tick = mt5.symbol_info_tick(symbol)
+    if tick is None:
+        _log_strategy_status(
+            'IMPULSE_RETEST',
+            'WAIT',
+            'TICK_UNAVAILABLE',
+            bar_time=decision_bar_time,
+        )
+        print("IMPULSE_RETEST skipped: TICK_UNAVAILABLE")
+        return
+
+    from core.impulse_retest_strategy import (
+        STRATEGY_ID,
+        STRATEGY_VERSION,
+        build_impulse_retest_candidate,
+    )
+    from core.trade_event_ledger import (
+        append_trade_event,
+        claim_candidate_record,
+        create_candidate_id,
+        create_trade_correlation_id,
+    )
+
+    candidate, evaluation_reason = build_impulse_retest_candidate(
+        m15_rates,
+        buy_entry=float(getattr(tick, "ask", 0.0) or 0.0),
+        sell_entry=float(getattr(tick, "bid", 0.0) or 0.0),
+    )
+    if candidate is not None:
+        from core.structural_stop import latest_confirmed_m15_stop
+
+        stop_plan = latest_confirmed_m15_stop(
+            m15_rates,
+            signal=candidate.signal,
+            entry_price=candidate.entry_price,
+            atr=float(calculate_atr(m15_rates) or 0.0),
+        )
+        if stop_plan is None:
+            candidate = None
+            evaluation_reason = "NO_CONFIRMED_M15_STRUCTURAL_STOP"
+        else:
+            risk_distance = abs(candidate.entry_price - stop_plan.stop_price)
+            target_price = (
+                candidate.entry_price + candidate.reward_risk * risk_distance
+                if candidate.signal == "BUY"
+                else candidate.entry_price - candidate.reward_risk * risk_distance
+            )
+            candidate = replace(
+                candidate,
+                stop_price=stop_plan.stop_price,
+                target_price=target_price,
+                risk_distance=risk_distance,
+                reward_distance=abs(target_price - candidate.entry_price),
+                stop_anchor_time=stop_plan.anchor_time or candidate.impulse_bar_time,
+                stop_anchor_price=stop_plan.anchor_price,
+            )
+    bar_time_text = mt5_timestamp_to_utc(
+        decision_bar_time,
+        _mt5_utc_offset_seconds or 0,
+    )
+    signal = candidate.signal if candidate else "NONE"
+    candidate_id = create_candidate_id(
+        symbol=symbol,
+        strategy=STRATEGY_ID,
+        signal=signal,
+        decision_bar_time=bar_time_text,
+    )
+    candidate_record = {
+        "candidate_id": candidate_id or f"{STRATEGY_ID}:{bar_time_text}",
+        "strategy": STRATEGY_ID,
+        "strategy_version": STRATEGY_VERSION,
+        "symbol": symbol,
+        "timeframe": "M15",
+        "decision_bar_time": bar_time_text,
+        "signal": signal,
+        "status": "SIGNAL" if candidate else "WAIT",
+        "reason": evaluation_reason,
+        "entry_reason": candidate.entry_reason if candidate else "",
+        "entry_conditions": candidate.entry_conditions if candidate else [],
+        "entry_evidence": candidate.evidence() if candidate else {},
+        "logged_at": datetime.now(timezone.utc).isoformat(),
+    }
+    _log_strategy_status(
+        'IMPULSE_RETEST',
+        'SIGNAL' if candidate else 'WAIT',
+        evaluation_reason,
+        bar_time=bar_time_text,
+        signal=signal,
+    )
+    candidate_claimed = claim_candidate_record(
+        "data/analytics/impulse_retest/candidates.jsonl", candidate_record
+    )
+    if not candidate_claimed:
+        if candidate is not None:
+            _log_strategy_status(
+                'IMPULSE_RETEST',
+                'SKIPPED',
+                'CANDIDATE_ALREADY_RECORDED',
+                bar_time=bar_time_text,
+                signal=signal,
+            )
+        return
+    if candidate is None:
+        return
+
+    append_trade_event(
+        "STRATEGY_CANDIDATE",
+        candidate_id,
+        strategy=STRATEGY_ID,
+        strategy_version=STRATEGY_VERSION,
+        symbol=symbol,
+        signal=candidate.signal,
+        decision_bar_time=candidate.decision_bar_time,
+        entry_reason=candidate.entry_reason,
+        entry_conditions=candidate.entry_conditions,
+        entry_evidence=candidate.evidence(),
+    )
+
+    def block(reason: str, **details) -> None:
+        _log_strategy_status(
+            'IMPULSE_RETEST',
+            'BLOCKED',
+            reason,
+            bar_time=bar_time_text,
+            signal=candidate.signal,
+        )
+        append_trade_event(
+            "STRATEGY_CANDIDATE_BLOCKED",
+            candidate_id,
+            strategy=STRATEGY_ID,
+            symbol=symbol,
+            signal=candidate.signal,
+            decision_bar_time=candidate.decision_bar_time,
+            reason=reason,
+            **details,
+        )
+        print(f"IMPULSE_RETEST blocked: {reason}")
+
+    spread = float(getattr(tick, "ask", 0.0)) - float(getattr(tick, "bid", 0.0))
+    if spread < 0 or spread > 0.60:
+        block("SPREAD_LIMIT", spread=spread, max_spread=0.60)
+        return
+    if _cooldown_active_for(STRATEGY_ID):
+        block("STRATEGY_COOLDOWN")
+        return
+
+    positions = mt5.positions_get(symbol=symbol)
+    if positions is None:
+        block("POSITION_STATE_UNAVAILABLE")
+        return
+    same_strategy_positions = sum(
+        1 for position in positions
+        if int(getattr(position, "magic", 0) or 0) == IMPULSE_RETEST_MAGIC
+    )
+    position_limits = evaluate_position_limits(
+        strategy=STRATEGY_ID,
+        current_positions=same_strategy_positions,
+        total_positions=len(positions),
+    )
+    if not position_limits.get("allowed", False):
+        block(
+            str(position_limits.get("reason") or "POSITION_LIMIT"),
+            position_limits=position_limits,
+        )
+        return
+
+    same_direction_count = sum(
+        1 for position in positions
+        if (
+            candidate.signal == "BUY"
+            and getattr(position, "type", None) == mt5.POSITION_TYPE_BUY
+        ) or (
+            candidate.signal == "SELL"
+            and getattr(position, "type", None) == mt5.POSITION_TYPE_SELL
+        )
+    )
+    if same_direction_count >= MAX_SAME_DIRECTION_POSITIONS:
+        block("MAX_SAME_DIRECTION_POSITIONS", count=same_direction_count)
+        return
+
+    now = datetime.now(timezone.utc)
+    market_regime = detect_market_regime(symbol, rates_m15=m15_rates)
+    loss_pause = evaluate_loss_pause(
+        {
+            "symbol": symbol,
+            "strategy": STRATEGY_ID,
+            "signal": candidate.signal,
+            "decision_bar_time": candidate.decision_bar_time,
+        },
+        market_regime=market_regime,
+        now=now,
+    )
+    if not loss_pause.get("trading_allowed", True):
+        block(
+            "LOSS_PAUSE_GUARD",
+            loss_pause_reason=loss_pause.get("reason"),
+        )
+        return
+
+    balance = _live_account_balance()
+    if balance is None:
+        block("ACCOUNT_BALANCE_UNAVAILABLE")
+        return
+    sync_portfolio_equity(balance)
+    risk_decision = evaluate_risk(
+        strategy=STRATEGY_ID,
+        direction=candidate.signal,
+        requested_risk_percent=MIN_EFFECTIVE_RISK_PERCENT,
+        candidate_meta={
+            "symbol": symbol,
+            "rr_ratio": candidate.reward_risk,
+            "candidate_id": candidate_id,
+        },
+    )
+    if not risk_decision.approved:
+        block(
+            risk_decision.rejection_reason or "PORTFOLIO_RISK_REJECTED",
+            risk_notes=risk_decision.notes,
+        )
+        return
+    risk_percent = float(
+        risk_decision.final_risk_percent or MIN_EFFECTIVE_RISK_PERCENT
+    )
+
+    preliminary_request = _build_order_request(
+        candidate.signal,
+        0.01,
+        candidate.risk_distance,
+        candidate.reward_distance,
+        atr=candidate.atr_at_impulse,
+        strategy=STRATEGY_ID,
+        tick=tick,
+        structural_stop=True,
+    )
+    entry_price = float(preliminary_request.get("price", 0) or 0)
+    stop_price = float(preliminary_request.get("sl", 0) or 0)
+    target_price = float(preliminary_request.get("tp", 0) or 0)
+    if entry_price <= 0 or stop_price <= 0 or target_price <= 0:
+        block("INVALID_FINALIZED_ORDER_GEOMETRY")
+        return
+    sl_dist = abs(entry_price - stop_price)
+    tp_dist = abs(target_price - entry_price)
+    final_rr = _finalized_reward_risk(entry_price, stop_price, target_price)
+    if final_rr < MIN_RR_RATIO:
+        block(
+            "FINALIZED_RR_BELOW_MINIMUM",
+            sl_distance=sl_dist,
+            tp_distance=tp_dist,
+            rr_ratio=final_rr,
+            minimum_rr=MIN_RR_RATIO,
+        )
+        return
+
+    session = get_session(now.hour)
+    quality_score = 75.0
+    lot, raw_lot, adjustments = calculate_smart_lot(
+        balance=balance,
+        risk_percent=risk_percent,
+        sl_dist=sl_dist,
+        symbol=symbol,
+        quality_score=quality_score,
+        session=session,
+        recovery_mode=False,
+        exec_grade="B",
+        ai_score=50,
+        brain_score=50,
+        session_score=50,
+        aggression_mode="SMART",
+        strategy=STRATEGY_ID,
+        market_regime=market_regime,
+        size_mode="REDUCED",
+        structural_stop=True,
+    )
+    lot = min(float(lot), float(MAX_LOT))
+    if lot <= 0:
+        block(
+            "POSITION_SIZING_REJECTED",
+            raw_lot=raw_lot,
+            sizing_adjustments=adjustments,
+        )
+        return
+    preliminary_request["volume"] = lot
+
+    decision_id = create_trade_correlation_id(
+        symbol=symbol,
+        strategy=STRATEGY_ID,
+        signal=candidate.signal,
+        decision_bar_time=candidate.decision_bar_time,
+        entry_price=entry_price,
+        stop_loss=stop_price,
+        take_profit=target_price,
+    )
+    entry_evidence = candidate.evidence()
+    entry_evidence.update({
+        "candidate_id": candidate_id,
+        "decision_id": decision_id,
+        "finalized_stop_price": stop_price,
+        "finalized_target_price": target_price,
+        "finalized_rr": final_rr,
+        "spread_at_decision": spread,
+        "market_regime": market_regime,
+        "risk_percent": risk_percent,
+        "lot": lot,
+    })
+    append_trade_event(
+        "DECISION",
+        decision_id,
+        candidate_id=candidate_id,
+        symbol=symbol,
+        strategy=STRATEGY_ID,
+        signal=candidate.signal,
+        decision_bar_time=candidate.decision_bar_time,
+        entry_price=entry_price,
+        stop_loss=stop_price,
+        take_profit=target_price,
+        risk_percent=risk_percent,
+        volume=lot,
+        entry_reason=candidate.entry_reason,
+        entry_conditions=candidate.entry_conditions,
+        entry_evidence=entry_evidence,
+    )
+
+    result = execute_trade(
+        request=preliminary_request,
+        strategy=STRATEGY_ID,
+        signal=candidate.signal,
+        lot=lot,
+        sl_dist=sl_dist,
+        tp_dist=tp_dist,
+        rr_ratio=final_rr,
+        risk_percent=risk_percent,
+        exec_grade="B",
+        final_brain={"final_score": quality_score},
+        quality_score=quality_score,
+        confidence={"pct": quality_score},
+        market_regime=market_regime,
+        atr=candidate.atr_at_impulse,
+        session=session,
+        magic=IMPULSE_RETEST_MAGIC,
+        size_mode="REDUCED",
+        decision_id=decision_id,
+        stop_diagnostics={
+            "selected_stop_source": "structure",
+            "selected_stop_anchor": {
+                "time": candidate.stop_anchor_time,
+                "price": candidate.stop_anchor_price,
+            },
+            "stop_selection_reason": stop_plan.selection_reason,
+            "stop_timeframe": "M15",
+            "structure_buffer": stop_plan.buffer,
+        },
+        entry_reason=candidate.entry_reason,
+        entry_conditions=candidate.entry_conditions,
+        entry_evidence=entry_evidence,
+    )
+    result_value = (
+        result.get("retcode") if isinstance(result, dict)
+        else getattr(result, "retcode", None)
+    )
+    result_comment = (
+        result.get("comment") if isinstance(result, dict)
+        else getattr(result, "comment", None)
+    )
+    append_trade_event(
+        "DECISION_EXECUTION_RESULT",
+        decision_id,
+        candidate_id=candidate_id,
+        strategy=STRATEGY_ID,
+        retcode=result_value,
+        comment=result_comment,
+        order_ticket=(
+            result.get("order") if isinstance(result, dict)
+            else getattr(result, "order", None)
+        ),
+        deal_ticket=(
+            result.get("deal") if isinstance(result, dict)
+            else getattr(result, "deal", None)
+        ),
+        fill_price=(
+            result.get("price") if isinstance(result, dict)
+            else getattr(result, "price", None)
+        ),
+        fill_volume=(
+            result.get("volume") if isinstance(result, dict)
+            else getattr(result, "volume", None)
+        ),
+    )
+    if result_value != getattr(mt5, "TRADE_RETCODE_DONE", None):
+        print(
+            f"IMPULSE_RETEST execution not filled: "
+            f"retcode={result_value} comment={result_comment}"
+        )
+        return
+
+    filled_lot = get_filled_volume(result, lot)
+    fill_price = float(getattr(result, "price", 0) or entry_price)
+    realized_risk = compute_realized_risk_percent(
+        lot=filled_lot,
+        entry_price=fill_price,
+        sl_price=stop_price,
+        balance=balance,
+        symbol=symbol,
+    )
+    record_trade_open(
+        ticket=int(result.order),
+        strategy=STRATEGY_ID,
+        direction=candidate.signal,
+        lot=filled_lot,
+        risk_percent=realized_risk,
+        entry_price=fill_price,
+        sl=stop_price,
+        tp=target_price,
+        symbol=symbol,
+        meta={
+            "candidate_id": candidate_id,
+            "decision_id": decision_id,
+            "strategy_version": STRATEGY_VERSION,
+            "entry_reason": candidate.entry_reason,
+            "entry_conditions": candidate.entry_conditions,
+            "entry_evidence": entry_evidence,
+        },
+    )
+    _register_trade_opened(STRATEGY_ID)
+    _log_strategy_status(
+        'IMPULSE_RETEST',
+        'OPENED',
+        'ORDER_FILLED',
+        bar_time=candidate.decision_bar_time,
+        signal=candidate.signal,
+    )
+    append_trade_event(
+        "TRADE_OPENED",
+        decision_id,
+        candidate_id=candidate_id,
+        strategy=STRATEGY_ID,
+        ticket=int(result.order),
+        volume=filled_lot,
+        fill_price=fill_price,
+        realized_risk_percent=realized_risk,
+        entry_reason=candidate.entry_reason,
+        entry_conditions=candidate.entry_conditions,
+    )
+    print(
+        f"IMPULSE_RETEST TRADE OPENED | ticket={result.order} "
+        f"signal={candidate.signal} lot={filled_lot:.3f} "
+        f"reason={candidate.entry_reason}"
+    )
+
+
+_last_tsm_bar_time = None
+
+
+def _load_tsm_context_rates(symbol: str, decision_bar_time: int):
+    decision_time = decision_bar_time + 15 * 60
+    m5_source = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_M5, 0, 120)
+    h1_source = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_H1, 0, 240)
+    d1_source = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_D1, 0, 120)
+    if m5_source is None or h1_source is None:
+        return None, "M5_OR_H1_CONTEXT_UNAVAILABLE"
+
+    m5_rates = closed_rates_asof(
+        m5_source,
+        timeframe_seconds=5 * 60,
+        decision_time=decision_time,
+    )
+    h1_rates = closed_rates_asof(
+        h1_source,
+        timeframe_seconds=60 * 60,
+        decision_time=decision_time,
+    )
+    d1_rates = (
+        closed_rates_asof(
+            d1_source,
+            timeframe_seconds=24 * 60 * 60,
+            decision_time=decision_time,
+        )
+        if d1_source is not None
+        else []
+    )
+    if len(m5_rates) < 4 or len(h1_rates) < 20:
+        return None, "M5_OR_H1_CLOSED_CONTEXT_INSUFFICIENT"
+    return (m5_rates, h1_rates, d1_rates), None
+
+
+def _run_tsm(symbol: str) -> None:
+    """Evaluate the standalone TSM CHOCH-retest strategy on closed M15 bars."""
+    global _last_tsm_bar_time
+
+    if not TSM_RUNTIME_ENABLED:
+        _log_strategy_status('TSM', 'DISABLED', 'RUNTIME_FLAG_FALSE')
+        return
+    from core.trading_execution import trading_execution_status
+
+    trading_allowed, trading_reason = trading_execution_status()
+    if not trading_allowed:
+        _log_strategy_status('TSM', 'BLOCKED', trading_reason)
+        print(f"TSM order path blocked: {trading_reason}")
+        return
+    if not MT5_AVAILABLE or mt5 is None:
+        _log_strategy_status('TSM', 'BLOCKED', 'MT5_UNAVAILABLE')
+        return
+
+    m15_rates = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_M15, 1, 512)
+    if m15_rates is None or len(m15_rates) < 512:
+        _log_strategy_status('TSM', 'WAIT', 'CLOSED_M15_RATES_UNAVAILABLE')
+        print("TSM skipped: CLOSED_M15_RATES_UNAVAILABLE")
+        return
+    decision_bar_time = int(m15_rates[-1]["time"])
+    if decision_bar_time == _last_tsm_bar_time:
+        _log_strategy_status(
+            'TSM',
+            'WAIT',
+            'WAITING_FOR_NEW_M15_BAR',
+            bar_time=decision_bar_time,
+        )
+        return
+
+    tick = mt5.symbol_info_tick(symbol)
+    if tick is None:
+        _log_strategy_status(
+            'TSM',
+            'WAIT',
+            'TICK_UNAVAILABLE',
+            bar_time=decision_bar_time,
+        )
+        print("TSM skipped: TICK_UNAVAILABLE")
+        return
+
+    context_rates, context_error = _load_tsm_context_rates(
+        symbol,
+        decision_bar_time,
+    )
+    if context_rates is None:
+        _log_strategy_status(
+            'TSM',
+            'WAIT',
+            context_error or "TSM_CONTEXT_UNAVAILABLE",
+            bar_time=decision_bar_time,
+        )
+        return
+    m5_rates, h1_rates, d1_rates = context_rates
+    _last_tsm_bar_time = decision_bar_time
+
+    from core.tsm_strategy import STRATEGY_ID, STRATEGY_VERSION, build_tsm_candidate
+    from core.trade_event_ledger import (
+        append_trade_event,
+        claim_candidate_record,
+        create_candidate_id,
+        create_trade_correlation_id,
+    )
+
+    candidate, evaluation_reason = build_tsm_candidate(
+        m15_rates,
+        buy_entry=float(getattr(tick, "ask", 0.0) or 0.0),
+        sell_entry=float(getattr(tick, "bid", 0.0) or 0.0),
+        m5_rates=m5_rates,
+        h1_rates=h1_rates,
+        d1_rates=d1_rates,
+    )
+    bar_time_text = mt5_timestamp_to_utc(
+        decision_bar_time,
+        _mt5_utc_offset_seconds or 0,
+    )
+    signal = candidate.signal if candidate else "NONE"
+    candidate_id = create_candidate_id(
+        symbol=symbol,
+        strategy=STRATEGY_ID,
+        signal=signal,
+        decision_bar_time=bar_time_text,
+    )
+    candidate_record = {
+        "candidate_id": candidate_id or f"{STRATEGY_ID}:{bar_time_text}",
+        "strategy": STRATEGY_ID,
+        "strategy_version": STRATEGY_VERSION,
+        "symbol": symbol,
+        "timeframe": "M15",
+        "decision_bar_time": bar_time_text,
+        "signal": signal,
+        "status": "SIGNAL" if candidate else "WAIT",
+        "reason": evaluation_reason,
+        "entry_reason": candidate.entry_reason if candidate else "",
+        "entry_conditions": candidate.entry_conditions if candidate else [],
+        "entry_evidence": candidate.evidence() if candidate else {},
+        "logged_at": datetime.now(timezone.utc).isoformat(),
+    }
+    _log_strategy_status(
+        'TSM',
+        'SIGNAL' if candidate else 'WAIT',
+        evaluation_reason,
+        bar_time=bar_time_text,
+        signal=signal,
+    )
+    candidate_claimed = claim_candidate_record(
+        "data/analytics/tsm/candidates.jsonl", candidate_record
+    )
+    if not candidate_claimed:
+        if candidate is not None:
+            _log_strategy_status(
+                'TSM',
+                'SKIPPED',
+                'CANDIDATE_ALREADY_RECORDED',
+                bar_time=bar_time_text,
+                signal=signal,
+            )
+        return
+    if candidate is None:
+        return
+
+    append_trade_event(
+        "STRATEGY_CANDIDATE",
+        candidate_id,
+        strategy=STRATEGY_ID,
+        strategy_version=STRATEGY_VERSION,
+        symbol=symbol,
+        signal=candidate.signal,
+        decision_bar_time=candidate.decision_bar_time,
+        entry_reason=candidate.entry_reason,
+        entry_conditions=candidate.entry_conditions,
+        entry_evidence=candidate.evidence(),
+    )
+
+    def block(reason: str, **details) -> None:
+        _log_strategy_status(
+            'TSM',
+            'BLOCKED',
+            reason,
+            bar_time=bar_time_text,
+            signal=candidate.signal,
+        )
+        append_trade_event(
+            "STRATEGY_CANDIDATE_BLOCKED",
+            candidate_id,
+            strategy=STRATEGY_ID,
+            symbol=symbol,
+            signal=candidate.signal,
+            decision_bar_time=candidate.decision_bar_time,
+            reason=reason,
+            **details,
+        )
+        print(f"TSM blocked: {reason}")
+
+    spread = float(getattr(tick, "ask", 0.0)) - float(getattr(tick, "bid", 0.0))
+    if spread < 0 or spread > 0.60:
+        block("SPREAD_LIMIT", spread=spread, max_spread=0.60)
+        return
+    if _cooldown_active_for(STRATEGY_ID):
+        block("STRATEGY_COOLDOWN")
+        return
+
+    positions = mt5.positions_get(symbol=symbol)
+    if positions is None:
+        block("POSITION_STATE_UNAVAILABLE")
+        return
+    same_strategy_positions = sum(
+        1 for position in positions
+        if int(getattr(position, "magic", 0) or 0) == TSM_MAGIC
+    )
+    position_limits = evaluate_position_limits(
+        strategy=STRATEGY_ID,
+        current_positions=same_strategy_positions,
+        total_positions=len(positions),
+    )
+    if not position_limits.get("allowed", False):
+        block(
+            str(position_limits.get("reason") or "POSITION_LIMIT"),
+            position_limits=position_limits,
+        )
+        return
+
+    same_direction_count = sum(
+        1 for position in positions
+        if (
+            candidate.signal == "BUY"
+            and getattr(position, "type", None) == mt5.POSITION_TYPE_BUY
+        ) or (
+            candidate.signal == "SELL"
+            and getattr(position, "type", None) == mt5.POSITION_TYPE_SELL
+        )
+    )
+    if same_direction_count >= MAX_SAME_DIRECTION_POSITIONS:
+        block("MAX_SAME_DIRECTION_POSITIONS", count=same_direction_count)
+        return
+
+    now = datetime.now(timezone.utc)
+    market_regime = detect_market_regime(symbol, rates_m15=m15_rates)
+    loss_pause = evaluate_loss_pause(
+        {
+            "symbol": symbol,
+            "strategy": STRATEGY_ID,
+            "signal": candidate.signal,
+            "decision_bar_time": candidate.decision_bar_time,
+        },
+        market_regime=market_regime,
+        now=now,
+    )
+    if not loss_pause.get("trading_allowed", True):
+        block("LOSS_PAUSE_GUARD", loss_pause_reason=loss_pause.get("reason"))
+        return
+
+    balance = _live_account_balance()
+    if balance is None:
+        block("ACCOUNT_BALANCE_UNAVAILABLE")
+        return
+    sync_portfolio_equity(balance)
+    risk_decision = evaluate_risk(
+        strategy=STRATEGY_ID,
+        direction=candidate.signal,
+        requested_risk_percent=MIN_EFFECTIVE_RISK_PERCENT,
+        candidate_meta={
+            "symbol": symbol,
+            "rr_ratio": candidate.reward_risk,
+            "candidate_id": candidate_id,
+        },
+    )
+    if not risk_decision.approved:
+        block(
+            risk_decision.rejection_reason or "PORTFOLIO_RISK_REJECTED",
+            risk_notes=risk_decision.notes,
+        )
+        return
+    risk_percent = float(
+        risk_decision.final_risk_percent or MIN_EFFECTIVE_RISK_PERCENT
+    )
+
+    preliminary_request = _build_order_request(
+        candidate.signal,
+        0.01,
+        candidate.risk_distance,
+        candidate.reward_distance,
+        atr=candidate.atr_at_decision,
+        strategy=STRATEGY_ID,
+        tick=tick,
+        structural_stop=True,
+        structural_target=True,
+    )
+    entry_price = float(preliminary_request.get("price", 0) or 0)
+    stop_price = float(preliminary_request.get("sl", 0) or 0)
+    target_price = float(preliminary_request.get("tp", 0) or 0)
+    if entry_price <= 0 or stop_price <= 0 or target_price <= 0:
+        block("INVALID_FINALIZED_ORDER_GEOMETRY")
+        return
+    sl_dist = abs(entry_price - stop_price)
+    tp_dist = abs(target_price - entry_price)
+    final_rr = _finalized_reward_risk(entry_price, stop_price, target_price)
+    if sl_dist <= 0 or final_rr < 1.20:
+        block(
+            "FINALIZED_RR_BELOW_MINIMUM",
+            sl_distance=sl_dist,
+            tp_distance=tp_dist,
+            rr_ratio=final_rr,
+        )
+        return
+
+    session = get_session(now.hour)
+    quality_score = 75
+    lot, raw_lot, adjustments = calculate_smart_lot(
+        balance=balance,
+        risk_percent=risk_percent,
+        sl_dist=sl_dist,
+        symbol=symbol,
+        quality_score=quality_score,
+        session=session,
+        recovery_mode=False,
+        exec_grade="B",
+        ai_score=50,
+        brain_score=50,
+        session_score=50,
+        aggression_mode="SMART",
+        strategy=STRATEGY_ID,
+        market_regime=market_regime,
+        size_mode="REDUCED",
+        structural_stop=True,
+    )
+    lot = min(float(lot), float(MAX_LOT))
+    if lot <= 0:
+        block("POSITION_SIZING_REJECTED", raw_lot=raw_lot, sizing_adjustments=adjustments)
+        return
+    preliminary_request["volume"] = lot
+
+    decision_id = create_trade_correlation_id(
+        symbol=symbol,
+        strategy=STRATEGY_ID,
+        signal=candidate.signal,
+        decision_bar_time=candidate.decision_bar_time,
+        entry_price=entry_price,
+        stop_loss=stop_price,
+        take_profit=target_price,
+    )
+    entry_evidence = candidate.evidence()
+    entry_evidence.update({
+        "candidate_id": candidate_id,
+        "decision_id": decision_id,
+        "finalized_stop_price": stop_price,
+        "finalized_target_price": target_price,
+        "finalized_rr": final_rr,
+        "spread_at_decision": spread,
+        "market_regime": market_regime,
+        "risk_percent": risk_percent,
+        "lot": lot,
+    })
+    append_trade_event(
+        "DECISION",
+        decision_id,
+        candidate_id=candidate_id,
+        symbol=symbol,
+        strategy=STRATEGY_ID,
+        signal=candidate.signal,
+        decision_bar_time=candidate.decision_bar_time,
+        entry_price=entry_price,
+        stop_loss=stop_price,
+        take_profit=target_price,
+        risk_percent=risk_percent,
+        volume=lot,
+        entry_reason=candidate.entry_reason,
+        entry_conditions=candidate.entry_conditions,
+        entry_evidence=entry_evidence,
+    )
+
+    result = execute_trade(
+        request=preliminary_request,
+        strategy=STRATEGY_ID,
+        signal=candidate.signal,
+        lot=lot,
+        sl_dist=sl_dist,
+        tp_dist=tp_dist,
+        rr_ratio=final_rr,
+        risk_percent=risk_percent,
+        exec_grade="B",
+        final_brain={"final_score": quality_score},
+        quality_score=quality_score,
+        confidence={"pct": quality_score},
+        market_regime=market_regime,
+        atr=candidate.atr_at_decision,
+        session=session,
+        magic=TSM_MAGIC,
+        size_mode="REDUCED",
+        decision_id=decision_id,
+        stop_diagnostics={
+            "selected_stop_source": "structure",
+            "selected_stop_anchor": {
+                "time": candidate.stop_anchor_time,
+                "price": candidate.stop_anchor_price,
+            },
+            "stop_selection_reason": candidate.stop_selection_reason,
+            "stop_timeframe": "M15",
+            "structure_buffer": abs(candidate.stop_price - candidate.stop_anchor_price),
+            "selected_target_source": candidate.target_source,
+            "selected_target_level": candidate.target_level,
+            "next_structural_target": candidate.next_target_price,
+        },
+        entry_reason=candidate.entry_reason,
+        entry_conditions=candidate.entry_conditions,
+        entry_evidence=entry_evidence,
+    )
+    result_value = (
+        result.get("retcode") if isinstance(result, dict)
+        else getattr(result, "retcode", None)
+    )
+    append_trade_event(
+        "DECISION_EXECUTION_RESULT",
+        decision_id,
+        candidate_id=candidate_id,
+        strategy=STRATEGY_ID,
+        retcode=result_value,
+        comment=(
+            result.get("comment") if isinstance(result, dict)
+            else getattr(result, "comment", None)
+        ),
+        order_ticket=(
+            result.get("order") if isinstance(result, dict)
+            else getattr(result, "order", None)
+        ),
+        deal_ticket=(
+            result.get("deal") if isinstance(result, dict)
+            else getattr(result, "deal", None)
+        ),
+        fill_price=(
+            result.get("price") if isinstance(result, dict)
+            else getattr(result, "price", None)
+        ),
+        fill_volume=(
+            result.get("volume") if isinstance(result, dict)
+            else getattr(result, "volume", None)
+        ),
+    )
+    if result_value != getattr(mt5, "TRADE_RETCODE_DONE", None):
+        print(f"TSM execution not filled: retcode={result_value}")
+        return
+
+    if isinstance(result, dict):
+        order_ticket = result.get("order")
+        filled_lot = float(result.get("volume") or lot)
+        fill_price = float(result.get("price") or entry_price)
+    else:
+        order_ticket = getattr(result, "order", None)
+        filled_lot = get_filled_volume(result, lot)
+        fill_price = float(getattr(result, "price", 0) or entry_price)
+
+    order_ticket = int(order_ticket or 0)
+    if order_ticket <= 0:
+        append_trade_event(
+            "TRADE_OPEN_RECORD_FAILED",
+            decision_id,
+            candidate_id=candidate_id,
+            strategy=STRATEGY_ID,
+            reason="FILLED_ORDER_TICKET_MISSING",
+            deal_ticket=(
+                result.get("deal") if isinstance(result, dict)
+                else getattr(result, "deal", None)
+            ),
+        )
+        print("TSM fill reported but order ticket was unavailable; trade record not written")
+        return
+
+    realized_risk = compute_realized_risk_percent(
+        lot=filled_lot,
+        entry_price=fill_price,
+        sl_price=stop_price,
+        balance=balance,
+        symbol=symbol,
+    )
+    record_trade_open(
+        ticket=order_ticket,
+        strategy=STRATEGY_ID,
+        direction=candidate.signal,
+        lot=filled_lot,
+        risk_percent=realized_risk,
+        entry_price=fill_price,
+        sl=stop_price,
+        tp=target_price,
+        symbol=symbol,
+        meta={
+            "candidate_id": candidate_id,
+            "decision_id": decision_id,
+            "strategy_version": STRATEGY_VERSION,
+            "entry_reason": candidate.entry_reason,
+            "entry_conditions": candidate.entry_conditions,
+            "entry_evidence": entry_evidence,
+        },
+    )
+    _register_trade_opened(STRATEGY_ID)
+    _log_strategy_status(
+        'TSM',
+        'OPENED',
+        'ORDER_FILLED',
+        bar_time=candidate.decision_bar_time,
+        signal=candidate.signal,
+    )
+    append_trade_event(
+        "TRADE_OPENED",
+        decision_id,
+        candidate_id=candidate_id,
+        strategy=STRATEGY_ID,
+        ticket=order_ticket,
+        volume=filled_lot,
+        fill_price=fill_price,
+        realized_risk_percent=realized_risk,
+        entry_reason=candidate.entry_reason,
+        entry_conditions=candidate.entry_conditions,
+    )
+    print(
+        f"TSM TRADE OPENED | ticket={order_ticket} signal={candidate.signal} "
+        f"lot={filled_lot:.3f} reason={candidate.entry_reason}"
+    )
+
+
+def _submit_live_strategy_plan(symbol: str, plan: dict) -> None:
+    """Submit a structurally protected FER3ON +4 market plan."""
+    from core.trading_execution import trading_execution_status
+    from core.trade_event_ledger import (
+        append_trade_event,
+        create_trade_correlation_id,
+    )
+
+    strategy = str(plan["strategy"]).upper()
+    signal = str(plan["signal"]).upper()
+    candidate_id = str(plan["candidate_id"])
+    decision_bar_time = str(plan["decision_bar_time"])
+
+    def block(reason: str, **details) -> None:
+        _log_strategy_status(
+            strategy,
+            'BLOCKED',
+            reason,
+            bar_time=decision_bar_time,
+            signal=signal,
+        )
+        append_trade_event(
+            "STRATEGY_CANDIDATE_BLOCKED",
+            candidate_id,
+            strategy=strategy,
+            symbol=symbol,
+            signal=signal,
+            decision_bar_time=decision_bar_time,
+            reason=reason,
+            **details,
+        )
+        print(f"{strategy} blocked: {reason}")
+
+    trading_allowed, trading_reason = trading_execution_status()
+    if not trading_allowed:
+        block("TRADING_EXECUTION_DISABLED", detail=trading_reason)
+        return
+    if not MT5_AVAILABLE or mt5 is None:
+        block("MT5_UNAVAILABLE")
+        return
+    tick = mt5.symbol_info_tick(symbol)
+    if tick is None:
+        block("TICK_UNAVAILABLE")
+        return
+
+    spread = float(getattr(tick, "ask", 0.0)) - float(
+        getattr(tick, "bid", 0.0)
+    )
+    if spread < 0 or spread > 0.60:
+        block("SPREAD_LIMIT", spread=spread, max_spread=0.60)
+        return
+    if _cooldown_active_for(strategy):
+        block("STRATEGY_COOLDOWN")
+        return
+
+    magic = magic_from_strategy(strategy)
+    if magic <= 0:
+        block("STRATEGY_MAGIC_UNAVAILABLE")
+        return
+    positions = mt5.positions_get(symbol=symbol)
+    if positions is None:
+        block("POSITION_STATE_UNAVAILABLE")
+        return
+    same_strategy_positions = sum(
+        1 for position in positions
+        if int(getattr(position, "magic", 0) or 0) == magic
+    )
+    position_limits = evaluate_position_limits(
+        strategy=strategy,
+        current_positions=same_strategy_positions,
+        total_positions=len(positions),
+    )
+    if not position_limits.get("allowed", False):
+        block(
+            str(position_limits.get("reason") or "POSITION_LIMIT"),
+            position_limits=position_limits,
+        )
+        return
+
+    same_direction_count = sum(
+        1 for position in positions
+        if (
+            signal == "BUY"
+            and getattr(position, "type", None) == mt5.POSITION_TYPE_BUY
+        ) or (
+            signal == "SELL"
+            and getattr(position, "type", None) == mt5.POSITION_TYPE_SELL
+        )
+    )
+    if same_direction_count >= MAX_SAME_DIRECTION_POSITIONS:
+        block("MAX_SAME_DIRECTION_POSITIONS", count=same_direction_count)
+        return
+
+    now = datetime.now(timezone.utc)
+    market_regime = detect_market_regime(symbol)
+    loss_pause = evaluate_loss_pause(
+        {
+            "symbol": symbol,
+            "strategy": strategy,
+            "signal": signal,
+            "decision_bar_time": decision_bar_time,
+        },
+        market_regime=market_regime,
+        now=now,
+    )
+    if not loss_pause.get("trading_allowed", True):
+        block("LOSS_PAUSE_GUARD", loss_pause_reason=loss_pause.get("reason"))
+        return
+
+    balance = _live_account_balance()
+    if balance is None:
+        block("ACCOUNT_BALANCE_UNAVAILABLE")
+        return
+    sync_portfolio_equity(balance)
+    reward_risk = float(plan["reward_risk"])
+    risk_decision = evaluate_risk(
+        strategy=strategy,
+        direction=signal,
+        requested_risk_percent=MIN_EFFECTIVE_RISK_PERCENT,
+        candidate_meta={
+            "symbol": symbol,
+            "rr_ratio": reward_risk,
+            "candidate_id": candidate_id,
+        },
+    )
+    if not risk_decision.approved:
+        block(
+            risk_decision.rejection_reason or "PORTFOLIO_RISK_REJECTED",
+            risk_notes=risk_decision.notes,
+        )
+        return
+    risk_percent = float(
+        risk_decision.final_risk_percent or MIN_EFFECTIVE_RISK_PERCENT
+    )
+
+    entry_price = float(
+        getattr(tick, "ask" if signal == "BUY" else "bid", 0.0) or 0.0
+    )
+    stop_price = float(plan["stop_price"])
+    if entry_price <= 0 or (
+        signal == "BUY" and stop_price >= entry_price
+    ) or (
+        signal == "SELL" and stop_price <= entry_price
+    ):
+        block("INVALID_STRUCTURAL_STOP_GEOMETRY")
+        return
+    sl_dist = abs(entry_price - stop_price)
+    tp_dist = reward_risk * sl_dist
+    if reward_risk < MIN_RR_RATIO:
+        block(
+            "PLANNED_RR_BELOW_MINIMUM",
+            rr_ratio=reward_risk,
+            minimum_rr=MIN_RR_RATIO,
+        )
+        return
+
+    preliminary_request = _build_order_request(
+        signal,
+        0.01,
+        sl_dist,
+        tp_dist,
+        atr=float(plan["atr"]),
+        strategy=strategy,
+        tick=tick,
+        structural_stop=True,
+    )
+    if not preliminary_request.get("valid", True):
+        block(
+            str(preliminary_request.get("reason") or "INVALID_ORDER_REQUEST")
+        )
+        return
+    entry_price = float(preliminary_request.get("price", 0.0) or 0.0)
+    stop_price = float(preliminary_request.get("sl", 0.0) or 0.0)
+    target_price = float(preliminary_request.get("tp", 0.0) or 0.0)
+    if entry_price <= 0 or stop_price <= 0 or target_price <= 0:
+        block("INVALID_FINALIZED_ORDER_GEOMETRY")
+        return
+    sl_dist = abs(entry_price - stop_price)
+    tp_dist = abs(target_price - entry_price)
+    final_rr = _finalized_reward_risk(entry_price, stop_price, target_price)
+    if final_rr < MIN_RR_RATIO:
+        block(
+            "FINALIZED_RR_BELOW_MINIMUM",
+            sl_distance=sl_dist,
+            tp_distance=tp_dist,
+            rr_ratio=final_rr,
+            minimum_rr=MIN_RR_RATIO,
+        )
+        return
+
+    session = get_session(now.hour)
+    quality_score = 75.0
+    lot, raw_lot, adjustments = calculate_smart_lot(
+        balance=balance,
+        risk_percent=risk_percent,
+        sl_dist=sl_dist,
+        symbol=symbol,
+        quality_score=quality_score,
+        session=session,
+        recovery_mode=False,
+        exec_grade="B",
+        ai_score=50,
+        brain_score=50,
+        session_score=50,
+        aggression_mode="SMART",
+        strategy=strategy,
+        market_regime=market_regime,
+        size_mode="REDUCED",
+        structural_stop=True,
+    )
+    lot = min(float(lot), float(MAX_LOT))
+    if lot <= 0:
+        block(
+            "POSITION_SIZING_REJECTED",
+            raw_lot=raw_lot,
+            sizing_adjustments=adjustments,
+        )
+        return
+    preliminary_request["volume"] = lot
+
+    decision_id = create_trade_correlation_id(
+        symbol=symbol,
+        strategy=strategy,
+        signal=signal,
+        decision_bar_time=decision_bar_time,
+        entry_price=entry_price,
+        stop_loss=stop_price,
+        take_profit=target_price,
+    )
+    conditions = list(plan["entry_conditions"])
+    entry_reason = str(plan["entry_reason"])
+    entry_evidence = dict(plan["evidence"])
+    entry_evidence.update({
+        "candidate_id": candidate_id,
+        "decision_id": decision_id,
+        "finalized_stop_price": stop_price,
+        "finalized_target_price": target_price,
+        "finalized_rr": final_rr,
+        "spread_at_decision": spread,
+        "market_regime": market_regime,
+        "risk_percent": risk_percent,
+        "lot": lot,
+    })
+    append_trade_event(
+        "DECISION",
+        decision_id,
+        candidate_id=candidate_id,
+        symbol=symbol,
+        strategy=strategy,
+        signal=signal,
+        decision_bar_time=decision_bar_time,
+        entry_price=entry_price,
+        stop_loss=stop_price,
+        take_profit=target_price,
+        risk_percent=risk_percent,
+        volume=lot,
+        entry_reason=entry_reason,
+        entry_conditions=conditions,
+        entry_evidence=entry_evidence,
+    )
+
+    result = execute_trade(
+        request=preliminary_request,
+        strategy=strategy,
+        signal=signal,
+        lot=lot,
+        sl_dist=sl_dist,
+        tp_dist=tp_dist,
+        rr_ratio=final_rr,
+        risk_percent=risk_percent,
+        exec_grade="B",
+        final_brain={"final_score": quality_score},
+        quality_score=quality_score,
+        confidence={"pct": quality_score},
+        market_regime=market_regime,
+        atr=float(plan["atr"]),
+        session=session,
+        magic=magic,
+        size_mode="REDUCED",
+        decision_id=decision_id,
+        stop_diagnostics={
+            "selected_stop_source": "structure",
+            "selected_stop_anchor": {
+                "time": plan.get("stop_anchor_time"),
+                "price": plan.get("stop_anchor_price"),
+            },
+            "stop_selection_reason": stop_plan.selection_reason,
+            "stop_timeframe": "M15",
+            "structure_buffer": plan.get("stop_buffer"),
+        },
+        entry_reason=entry_reason,
+        entry_conditions=conditions,
+        entry_evidence=entry_evidence,
+    )
+    result_value = (
+        result.get("retcode") if isinstance(result, dict)
+        else getattr(result, "retcode", None)
+    )
+    append_trade_event(
+        "DECISION_EXECUTION_RESULT",
+        decision_id,
+        candidate_id=candidate_id,
+        strategy=strategy,
+        retcode=result_value,
+        comment=(
+            result.get("comment") if isinstance(result, dict)
+            else getattr(result, "comment", None)
+        ),
+        order_ticket=(
+            result.get("order") if isinstance(result, dict)
+            else getattr(result, "order", None)
+        ),
+        deal_ticket=(
+            result.get("deal") if isinstance(result, dict)
+            else getattr(result, "deal", None)
+        ),
+        fill_price=(
+            result.get("price") if isinstance(result, dict)
+            else getattr(result, "price", None)
+        ),
+        fill_volume=(
+            result.get("volume") if isinstance(result, dict)
+            else getattr(result, "volume", None)
+        ),
+    )
+    if result_value != getattr(mt5, "TRADE_RETCODE_DONE", None):
+        print(
+            f"{strategy} execution not filled: retcode={result_value} "
+            f"comment={getattr(result, 'comment', None)}"
+        )
+        return
+
+    order_ticket = int(
+        (result.get("order", 0) if isinstance(result, dict)
+         else getattr(result, "order", 0)) or 0
+    )
+    if order_ticket <= 0:
+        append_trade_event(
+            "TRADE_OPEN_RECORD_FAILED",
+            decision_id,
+            candidate_id=candidate_id,
+            strategy=strategy,
+            reason="FILLED_ORDER_TICKET_MISSING",
+        )
+        print(f"{strategy} fill reported without an order ticket")
+        return
+
+    filled_lot = get_filled_volume(result, lot)
+    fill_price = float(
+        (result.get("price", 0.0) if isinstance(result, dict)
+         else getattr(result, "price", 0.0)) or entry_price
+    )
+    realized_risk = compute_realized_risk_percent(
+        lot=filled_lot,
+        entry_price=fill_price,
+        sl_price=stop_price,
+        balance=balance,
+        symbol=symbol,
+    )
+    record_trade_open(
+        ticket=order_ticket,
+        strategy=strategy,
+        direction=signal,
+        lot=filled_lot,
+        risk_percent=realized_risk,
+        entry_price=fill_price,
+        sl=stop_price,
+        tp=target_price,
+        symbol=symbol,
+        meta={
+            "candidate_id": candidate_id,
+            "decision_id": decision_id,
+            "strategy_version": plan["strategy_version"],
+            "entry_reason": entry_reason,
+            "entry_conditions": conditions,
+            "entry_evidence": entry_evidence,
+        },
+    )
+    _register_trade_opened(strategy)
+    _log_strategy_status(
+        strategy,
+        'OPENED',
+        'ORDER_FILLED',
+        bar_time=decision_bar_time,
+        signal=signal,
+    )
+    append_trade_event(
+        "TRADE_OPENED",
+        decision_id,
+        candidate_id=candidate_id,
+        strategy=strategy,
+        ticket=order_ticket,
+        volume=filled_lot,
+        fill_price=fill_price,
+        realized_risk_percent=realized_risk,
+        entry_reason=entry_reason,
+        entry_conditions=conditions,
+    )
+    print(
+        f"{strategy} TRADE OPENED | ticket={order_ticket} signal={signal} "
+        f"lot={filled_lot:.3f} reason={entry_reason}"
+    )
+
+
+def _smc_snapshot_matches_m15_decision_bar(
+    snapshot: dict,
+    m15_open_time: int,
+) -> bool:
+    try:
+        m5_open_time = int(snapshot.get('decision_bar_time'))
+        return m5_open_time + 5 * 60 == int(m15_open_time) + 15 * 60
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
+_last_plus4_bar_time = None
+
+
+def _run_fer3on_plus4(symbol: str) -> None:
+    global _last_plus4_bar_time
+
+    if not FER3ON_PLUS4_RUNTIME_ENABLED:
+        _log_strategy_status('FER3ON_PLUS4', 'DISABLED', 'RUNTIME_FLAG_FALSE')
+        return
+    if not MT5_AVAILABLE or mt5 is None:
+        _log_strategy_status('FER3ON_PLUS4', 'BLOCKED', 'MT5_UNAVAILABLE')
+        return
+    m15_rates = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_M15, 1, 512)
+    if m15_rates is None or len(m15_rates) < 512:
+        _log_strategy_status(
+            'FER3ON_PLUS4',
+            'WAIT',
+            'CLOSED_M15_RATES_UNAVAILABLE',
+        )
+        print("FER3ON_PLUS4 skipped: CLOSED_M15_RATES_UNAVAILABLE")
+        return
+    decision_bar_time = int(m15_rates[-1]["time"])
+    if decision_bar_time == _last_plus4_bar_time:
+        _log_strategy_status(
+            'FER3ON_PLUS4',
+            'WAIT',
+            'WAITING_FOR_NEW_M15_BAR',
+            bar_time=decision_bar_time,
+        )
+        return
+    _last_plus4_bar_time = decision_bar_time
+    tick = mt5.symbol_info_tick(symbol)
+    if tick is None:
+        _log_strategy_status(
+            'FER3ON_PLUS4',
+            'WAIT',
+            'TICK_UNAVAILABLE',
+            bar_time=decision_bar_time,
+        )
+        print("FER3ON_PLUS4 skipped: TICK_UNAVAILABLE")
+        return
+
+    from core.bos_signal import build_bos_signal
+    from core.fer3on_plus4_strategy import (
+        STRATEGY_ID,
+        STRATEGY_VERSION,
+        StrategySignal,
+        build_fer3on_plus4_candidate,
+    )
+    from core.impulse_retest_strategy import build_impulse_retest_candidate
+    from core.trade_event_ledger import (
+        append_trade_event,
+        claim_candidate_record,
+        create_candidate_id,
+    )
+    from core.tsm_strategy import build_tsm_candidate
+
+    buy_entry = float(getattr(tick, "ask", 0.0) or 0.0)
+    sell_entry = float(getattr(tick, "bid", 0.0) or 0.0)
+    bar_time_text = mt5_timestamp_to_utc(
+        decision_bar_time,
+        _mt5_utc_offset_seconds or 0,
+    )
+    source_signals = []
+    source_status = []
+
+    snapshot = _build_live_snapshot(symbol, strategy="SMC")
+    if snapshot.get("ready") is True:
+        direction = str(snapshot.get("signal") or "").upper()
+        source_entry = float(snapshot.get("entry_price") or 0.0)
+        target = snapshot.get("tp_target_price")
+        if not _smc_snapshot_matches_m15_decision_bar(
+            snapshot,
+            decision_bar_time,
+        ):
+            source_status.append("SMC=WAIT:DECISION_BAR_MISMATCH")
+            print("FER3ON_PLUS4 skipped SMC source: DECISION_BAR_MISMATCH")
+        elif direction in {"BUY", "SELL"} and source_entry > 0 and target:
+            reward_distance = abs(float(target) - source_entry)
+            entry = buy_entry if direction == "BUY" else sell_entry
+            source_signals.append(
+                StrategySignal(
+                    strategy="SMC",
+                    signal=direction,
+                    entry_price=entry,
+                    target_price=(
+                        entry + reward_distance
+                        if direction == "BUY"
+                        else entry - reward_distance
+                    ),
+                    decision_bar_time=bar_time_text,
+                )
+            )
+            source_status.append(f"SMC=SIGNAL:{direction}")
+        else:
+            source_status.append("SMC=WAIT:INVALID_SIGNAL_OR_TARGET")
+    else:
+        source_status.append(
+            f"SMC=WAIT:{snapshot.get('reason', 'NO_RUNTIME_SNAPSHOT')}"
+        )
+
+    if IMPULSE_RETEST_RUNTIME_ENABLED:
+        impulse, impulse_reason = build_impulse_retest_candidate(
+            m15_rates,
+            buy_entry=buy_entry,
+            sell_entry=sell_entry,
+        )
+        if impulse is not None and impulse.decision_bar_time == bar_time_text:
+            source_signals.append(
+                StrategySignal(
+                    strategy="IMPULSE_RETEST",
+                    signal=impulse.signal,
+                    entry_price=impulse.entry_price,
+                    target_price=impulse.target_price,
+                    decision_bar_time=impulse.decision_bar_time,
+                )
+            )
+            source_status.append(f"IMPULSE_RETEST=SIGNAL:{impulse.signal}")
+        else:
+            source_status.append(f"IMPULSE_RETEST=WAIT:{impulse_reason}")
+    else:
+        source_status.append("IMPULSE_RETEST=DISABLED")
+
+    if TSM_RUNTIME_ENABLED:
+        tsm_context, tsm_context_error = _load_tsm_context_rates(
+            symbol,
+            decision_bar_time,
+        )
+        if tsm_context is None:
+            tsm, tsm_reason = None, tsm_context_error
+        else:
+            tsm_m5_rates, tsm_h1_rates, tsm_d1_rates = tsm_context
+            tsm, tsm_reason = build_tsm_candidate(
+                m15_rates,
+                buy_entry=buy_entry,
+                sell_entry=sell_entry,
+                m5_rates=tsm_m5_rates,
+                h1_rates=tsm_h1_rates,
+                d1_rates=tsm_d1_rates,
+            )
+        if tsm is not None and tsm.decision_bar_time == bar_time_text:
+            source_signals.append(
+                StrategySignal(
+                    strategy="TSM",
+                    signal=tsm.signal,
+                    entry_price=tsm.entry_price,
+                    target_price=tsm.target_price,
+                    decision_bar_time=tsm.decision_bar_time,
+                )
+            )
+            source_status.append(f"TSM=SIGNAL:{tsm.signal}")
+        else:
+            source_status.append(f"TSM=WAIT:{tsm_reason}")
+    else:
+        source_status.append("TSM=DISABLED")
+
+    bos, bos_reason = build_bos_signal(
+        m15_rates,
+        buy_entry=buy_entry,
+        sell_entry=sell_entry,
+    )
+    if bos is not None and bos.decision_bar_time == bar_time_text:
+        source_signals.append(
+            StrategySignal(
+                strategy="BOS",
+                signal=bos.signal,
+                entry_price=bos.entry_price,
+                target_price=bos.target_price,
+                decision_bar_time=bos.decision_bar_time,
+            )
+        )
+        source_status.append(f"BOS=SIGNAL:{bos.signal}")
+    else:
+        source_status.append(f"BOS=WAIT:{bos_reason}")
+
+    candidate, reason = build_fer3on_plus4_candidate(
+        source_signals,
+        m15_rates,
+    )
+    active_sources = ",".join(
+        f"{item.strategy}:{item.signal}" for item in source_signals
+    ) or "NONE"
+    if candidate is None:
+        _log_strategy_status(
+            'FER3ON_PLUS4',
+            'WAIT',
+            reason,
+            bar_time=bar_time_text,
+            details=(
+                f"active_sources={active_sources};"
+                f"source_checks={';'.join(source_status)}"
+            ),
+        )
+        print(f"FER3ON_PLUS4 skipped: {reason}")
+        return
+    _log_strategy_status(
+        'FER3ON_PLUS4',
+        'SIGNAL',
+        reason,
+        bar_time=bar_time_text,
+        signal=candidate.signal,
+        details=f"active_sources={active_sources};selected={candidate.selected_plan_strategy}",
+    )
+    candidate_id = create_candidate_id(
+        symbol=symbol,
+        strategy=STRATEGY_ID,
+        signal=candidate.signal,
+        decision_bar_time=bar_time_text,
+    )
+    candidate_record = {
+        "candidate_id": candidate_id,
+        "strategy": STRATEGY_ID,
+        "strategy_version": STRATEGY_VERSION,
+        "symbol": symbol,
+        "timeframe": "M15",
+        "decision_bar_time": bar_time_text,
+        "signal": candidate.signal,
+        "status": "SIGNAL",
+        "reason": reason,
+        "entry_reason": "FER3ON_PLUS4: TWO_OR_MORE_SOURCE_SIGNALS",
+        "entry_conditions": list(candidate.supporting_signals),
+        "entry_evidence": candidate.evidence(),
+        "logged_at": datetime.now(timezone.utc).isoformat(),
+    }
+    if not claim_candidate_record(
+        "data/analytics/fer3on_plus4/candidates.jsonl", candidate_record
+    ):
+        return
+    append_trade_event(
+        "STRATEGY_CANDIDATE",
+        candidate_id,
+        strategy=STRATEGY_ID,
+        strategy_version=STRATEGY_VERSION,
+        symbol=symbol,
+        signal=candidate.signal,
+        decision_bar_time=bar_time_text,
+        entry_reason="FER3ON_PLUS4: TWO_OR_MORE_SOURCE_SIGNALS",
+        entry_conditions=list(candidate.supporting_signals),
+        entry_evidence=candidate.evidence(),
+    )
+    _submit_live_strategy_plan(
+        symbol,
+        {
+            "strategy": STRATEGY_ID,
+            "strategy_version": STRATEGY_VERSION,
+            "candidate_id": candidate_id,
+            "signal": candidate.signal,
+            "decision_bar_time": bar_time_text,
+            "entry_price": candidate.entry_price,
+            "stop_price": candidate.stop_price,
+            "reward_risk": candidate.reward_risk,
+            "atr": float(calculate_atr(m15_rates) or 0.0),
+            "stop_anchor_time": candidate.stop_anchor_time,
+            "stop_anchor_price": candidate.stop_anchor_price,
+            "stop_buffer": candidate.stop_buffer,
+            "entry_reason": "FER3ON_PLUS4: TWO_OR_MORE_SOURCE_SIGNALS",
+            "entry_conditions": list(candidate.supporting_signals),
+            "evidence": candidate.evidence(),
         },
     )
 
@@ -1038,7 +3385,7 @@ def trigger_parallel_strategy_runners(snapshot: dict, *, allow_execution: bool =
 def main():
     print('=' * 60)
     print('   FER3ON-AI-V3-PLUS-PLUS-PLUS')
-    print(f'   حساب الوسيط | {MAX_DAILY_TRADES} صفقة يومياً | Demo/Live Hardened')
+    print(f'   إعداد التشغيل | {MAX_DAILY_TRADES} صفقة يومياً')
     print('=' * 60)
     print(f"Time: {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')} UTC")
     print(f'MT5 available: {MT5_AVAILABLE}')
@@ -1046,13 +3393,20 @@ def main():
 
     try:
         if not connect_mt5():
-            print('🛑 MT5 connection failed (live trading blocked)')
+            print('🛑 MT5 connection failed (order execution unavailable)')
     except Exception as exc:
         print(f'MT5 connect warning: {exc}')
 
+    from core.trading_execution import trading_execution_status
+    _orders_allowed, _orders_reason = trading_execution_status()
+    print(
+        f'Order execution: '
+        f'{"ENABLED" if _orders_allowed else "BLOCKED"} ({_orders_reason})'
+    )
+
     startup_balance = _live_account_balance()
     if startup_balance is None:
-        print('Account balance: unavailable (live trading blocked)')
+        print('Account balance: unavailable (new orders blocked by risk controls)')
     else:
         print(f'Account balance: ${startup_balance:.2f} (MT5)')
         sync_portfolio_equity(startup_balance)
@@ -1090,7 +3444,7 @@ def main():
         print(f'Account-scope check warning: {exc}')
 
     try:
-        sync_mt5_history()
+        sync_mt5_history(offset_seconds=_mt5_utc_offset_seconds)
         update_certification_progress()
     except Exception as exc:
         print(f'History/bootstrap sync warning: {exc}')
@@ -1105,6 +3459,27 @@ def main():
         sync_csv_to_truth_layer()
     except Exception as exc:
         print(f'⚠️ CSV→TruthLayer sync warning: {exc}')
+    try:
+        from analytics.truth_layer import persist_daily_report
+        from analytics.setup_analyzer import persist_setup_analysis_report
+        persist_daily_report()
+        setup_report = persist_setup_analysis_report()
+        print(
+            '[TRADE_ANALYTICS] refreshed from Truth Layer | '
+            f"strategies={len(setup_report.get('strategies', {}))}"
+        )
+    except Exception as exc:
+        print(f'⚠️ TRADE_ANALYTICS_REFRESH_FAILED (startup): {exc}')
+    try:
+        from analytics.shadow_system_report import persist_shadow_system_report
+        shadow_report = persist_shadow_system_report()
+        print(
+            '[SHADOW_SYSTEM_REVIEW] refreshed | '
+            f"systems={shadow_report['summary']['system_count']} "
+            f"decisions_due={shadow_report['summary']['decision_required_count']}"
+        )
+    except Exception as exc:
+        print(f'⚠️ SHADOW_SYSTEM_REVIEW_FAILED (startup): {exc}')
 
     print('Entering trading loop. Press Ctrl+C to stop.')
     print('=' * 60)
@@ -1121,25 +3496,171 @@ def main():
     
     try:
         while True:
+            if SHADOW_RUN_MAX_CYCLES and counter >= SHADOW_RUN_MAX_CYCLES:
+                print(f'Runtime cycle limit reached: {counter}. Exiting safely.')
+                break
             counter += 1
             loop_start = time.time()
             now = datetime.now(timezone.utc)
+            weekly_market_close_blocked = is_weekly_market_close_blocked(now)
             tick = mt5.symbol_info_tick(SYMBOL) if mt5 is not None else None
-
+            observed_tick_age_seconds = _observe_tick_freshness(
+                tick,
+                time.monotonic(),
+            )
+            tick_error = None
             if tick is None:
-                _mt5_status = 'online' if MT5_AVAILABLE else 'offline'
+                from core.mt5_compat import mt5_last_error_text
+
+                tick_error = mt5_last_error_text()
+            try:
+                symbol_info = mt5.symbol_info(SYMBOL) if mt5 is not None else None
+            except Exception as symbol_info_error:
+                symbol_info = None
                 print(
-                    f'Heartbeat {counter} | {now.strftime("%H:%M:%S")} UTC | '
-                    f'MT5={_mt5_status} | tick=unavailable'
+                    "[MARKET_STATUS_QUERY_FAILED] "
+                    f"{type(symbol_info_error).__name__}: {symbol_info_error}"
                 )
-            else:
-                _mt5_status = 'online' if MT5_AVAILABLE else 'offline'
+            _refresh_mt5_utc_offset(tick, now)
+
+            if not weekly_market_close_blocked:
+                try:
+                    from core.daily_trade_manager import manage_daily_positions
+                    manage_daily_positions(SYMBOL)
+                except Exception as _daily_management_error:
+                    print(f'⚠️ DAILY_POSITION_MANAGEMENT_ERROR (non-fatal): {_daily_management_error}')
+
+            _print_minute_report(
+                counter,
+                now,
+                tick,
+                tick_error,
+                symbol_info,
+                weekly_market_close_blocked,
+                observed_tick_age_seconds,
+            )
+
+            if weekly_market_close_blocked:
+                try:
+                    from core.weekly_close_manager import (
+                        close_bot_positions_for_weekly_close,
+                    )
+
+                    weekly_close_result = close_bot_positions_for_weekly_close(
+                        symbol=SYMBOL,
+                        now=now,
+                        mt5_module=mt5,
+                        mt5_available=MT5_AVAILABLE,
+                    )
+                    if (
+                        weekly_close_result.get("closed_positions")
+                        or weekly_close_result.get("cancelled_orders")
+                        or weekly_close_result.get("errors")
+                        or weekly_close_result.get("report_unresolved")
+                    ):
+                        print(
+                            "[WEEKLY_CLOSE] "
+                            f"closed={weekly_close_result.get('closed_positions', 0)} "
+                            f"cancelled_pending="
+                            f"{weekly_close_result.get('cancelled_orders', 0)} "
+                            f"remaining="
+                            f"{weekly_close_result.get('remaining_positions', [])} "
+                            f"errors={weekly_close_result.get('errors', [])}"
+                        )
+                    if weekly_close_result.get("closed_positions"):
+                        try:
+                            weekly_history_sync = sync_mt5_history(
+                                offset_seconds=_mt5_utc_offset_seconds
+                            )
+                            if weekly_history_sync.get("error"):
+                                print(
+                                    "[WEEKLY_CLOSE] history sync failed: "
+                                    f"{weekly_history_sync['error']}"
+                                )
+                            else:
+                                _register_confirmed_close_events(
+                                    weekly_history_sync
+                                )
+                        except Exception as weekly_sync_error:
+                            print(
+                                "[WEEKLY_CLOSE] history sync exception: "
+                                f"{type(weekly_sync_error).__name__}: "
+                                f"{weekly_sync_error}"
+                            )
+                except Exception as weekly_close_error:
+                    print(
+                        "[WEEKLY_CLOSE] execution failed: "
+                        f"{type(weekly_close_error).__name__}: {weekly_close_error}"
+                    )
                 print(
-                    f'Heartbeat {counter} | {now.strftime("%H:%M:%S")} UTC | '
-                    f'MT5={_mt5_status} | bid={tick.bid:.2f} ask={tick.ask:.2f}'
+                    '🛑 WEEKLY_MARKET_CLOSE_BLOCK | '
+                    'new entries are blocked; bot positions are liquidated from '
+                    'Friday 22:00 Cairo ahead of the 23:00 close'
+                )
+                time.sleep(CHECK_INTERVAL)
+                continue
+
+            if MT5_AVAILABLE:
+                pending_state = cancel_invalidated_smc_pending_orders(SYMBOL, tick)
+                if not pending_state.get('ok'):
+                    print(
+                        '🛑 SMC_PENDING_MANAGEMENT_BLOCK | '
+                        f"{pending_state.get('reason', 'UNKNOWN')}"
+                    )
+                    time.sleep(CHECK_INTERVAL)
+                    continue
+                if pending_state.get('cancelled'):
+                    print(
+                        f"🧹 SMC_PENDING_INVALIDATED | "
+                        f"cancelled={pending_state['cancelled']}"
+                    )
+
+            try:
+                _run_impulse_retest(SYMBOL)
+            except Exception as _impulse_retest_error:
+                print(
+                    '🛑 IMPULSE_RETEST_RUNTIME_ERROR | '
+                    f'{type(_impulse_retest_error).__name__}: {_impulse_retest_error}'
+                )
+            try:
+                _run_tsm(SYMBOL)
+            except Exception as _tsm_error:
+                print(
+                    '🛑 TSM_RUNTIME_ERROR | '
+                    f'{type(_tsm_error).__name__}: {_tsm_error}'
+                )
+            try:
+                _run_fer3on_plus4(SYMBOL)
+            except Exception as _plus4_error:
+                print(
+                    '🛑 FER3ON_PLUS4_RUNTIME_ERROR | '
+                    f'{type(_plus4_error).__name__}: {_plus4_error}'
                 )
 
             snapshot = _build_live_snapshot(SYMBOL)
+            primary_snapshot = snapshot
+            _smc_details = primary_snapshot.get('smc_details') or {}
+            _log_strategy_status(
+                'SMC',
+                'READY' if primary_snapshot.get('ready') else 'WAIT',
+                (
+                    'PRIMARY_CANDIDATE_READY'
+                    if primary_snapshot.get('ready')
+                    else primary_snapshot.get('reason', 'NO_RUNTIME_SNAPSHOT')
+                ),
+                bar_time=primary_snapshot.get('decision_bar_time'),
+                signal=primary_snapshot.get('signal'),
+                details=(
+                    f"grade={primary_snapshot.get('entry_grade', 'NONE')};"
+                    f"bos={_smc_details.get('bos', 'N/A')};"
+                    f"retest={_smc_details.get('retest', 'N/A')};"
+                    f"sweep={_smc_details.get('sweep', 'N/A')};"
+                    f"htf_aligned={_smc_details.get('higher_timeframe_aligned', 'N/A')}"
+                ),
+            )
+            snapshot = _select_strategy_snapshot(SYMBOL, snapshot)
+            if snapshot is not primary_snapshot:
+                print('[STRATEGY_ROUTER] DAILY selected as directional fallback')
             if not snapshot.get('ready'):
                 _skip_reason = snapshot.get('reason', 'NO_RUNTIME_SNAPSHOT')
                 print(f'V3+++ skipped: {_skip_reason}')
@@ -1153,6 +3674,14 @@ def main():
                     print(f'⚠️ MISSED_OPPORTUNITY_EVAL_ERROR (non-fatal): {_missed_eval_err}')
 
             if counter % 60 == 0:
+                try:
+                    from analytics.shadow_system_report import persist_shadow_system_report
+                    persist_shadow_system_report()
+                except Exception as _shadow_review_refresh_error:
+                    print(
+                        '⚠️ SHADOW_SYSTEM_REVIEW_REFRESH_FAILED (periodic): '
+                        f'{_shadow_review_refresh_error}'
+                    )
                 try:
                     from analytics.performance_drift import detect_performance_drift
                     from analytics.performance_repository import get_all_trades
@@ -1194,8 +3723,18 @@ def main():
                     shadow_engine = ShadowLearningEngine()
                     shadow_result = shadow_engine.run()
                     if shadow_result.get('status') == 'success':
-                        shadow_wr = shadow_result.get('insights', {}).get('simulated_statistics', {}).get('win_rate', 0)
-                        print(f"🌑 SHADOW_LEARNING | analyzed {shadow_result.get('signals_analyzed')} rejected signals | simulated_wr={shadow_wr:.2%}")
+                        shadow_wr = shadow_result.get('observed_win_rate')
+                        if shadow_wr is not None:
+                            print(
+                                f"🌑 SHADOW_LEARNING | resolved="
+                                f"{shadow_result.get('signals_analyzed')} rejected signals "
+                                f"| observed_wr={shadow_wr:.2%}"
+                            )
+                    elif shadow_result.get('status') == 'insufficient_data':
+                        print(
+                            f"🌑 SHADOW_LEARNING | waiting for resolved candle outcomes "
+                            f"(unresolved={shadow_result.get('unresolved_signals', 0)})"
+                        )
                 except Exception as e:
                     print(f"⚠️ SHADOW_LEARNING_ERROR: {e}")
             
@@ -1213,8 +3752,6 @@ def main():
                         rates_data=_regime_rates if _regime_rates is not None else []
                     )
                     regime_context = regime_analyzer.analyze()
-                    # Regime recommendations remain shadow-only until a
-                    # separately approved promotion gate consumes them.
                     recommended_strategy = regime_context.recommended_strategy
                     regime_confidence = regime_context.strategy_confidence
                     regime_params = regime_context.suggested_parameters
@@ -1233,21 +3770,33 @@ def main():
 
                     print(f"🎯 REGIME | {regime_context.primary_regime} "
                           f"| Strategy: {recommended_strategy} "
-                          f"| Confidence: {regime_confidence:.0%} | SHADOW")
+                          f"| Confidence: {regime_confidence:.0%} | OBSERVED")
                 except Exception as e:
                     print(f"⚠️ MULTI_REGIME_ERROR: {e}")
 
-            # [PHASE1E] Convert SMC dict snapshot to SignalSnapshot for tracing/tracking
+            prior_strategy = str(snapshot.get('strategy') or 'SMC').upper()
+            snapshot = _select_strategy_snapshot(
+                SYMBOL,
+                snapshot,
+                recommended_strategy=recommended_strategy,
+                recommendation_confidence=regime_confidence,
+            )
+            if snapshot.get('strategy') == 'DAILY' and prior_strategy != 'DAILY':
+                print('[STRATEGY_ROUTER] DAILY selected by regime recommendation')
+
+            active_strategy = str(snapshot.get('strategy') or 'SMC').upper()
+
+            # [PHASE1E] Convert selected strategy snapshot to SignalSnapshot for tracing/tracking
             # This is non-breaking: both dict and SignalSnapshot exist in parallel
             smc_signal_snapshot = None
             if unified_bridge is not None:
                 try:
                     smc_signal_snapshot = unified_bridge.from_dict_snapshot(
                         dict_snapshot=snapshot,
-                        strategy='SMC'
+                        strategy=active_strategy
                     )
                     if smc_signal_snapshot:
-                        print(f"[PHASE1E] SMC | Signal ID: {smc_signal_snapshot.signal_id[:16]}... | "
+                        print(f"[PHASE1E] {active_strategy} | Signal ID: {smc_signal_snapshot.signal_id[:16]}... | "
                               f"Confidence: {smc_signal_snapshot.confidence}% | "
                               f"Quality: {smc_signal_snapshot.quality}%")
                 except Exception as _bridge_convert_err:
@@ -1261,23 +3810,6 @@ def main():
             except Exception as e:
                 print(f'⚠️ RESOLVERS_CYCLE_FAILED: {e}')
 
-            # Secondary strategies are evaluated in a sidecar only. This
-            # closes the observability gap without granting them execution
-            # authority or calling any order path.
-            if counter % max(1, int(PROACTIVE_OPPORTUNITY_SCAN_INTERVAL)) == 0:
-                try:
-                    from core.secondary_shadow import evaluate_secondary_shadow
-                    evaluate_secondary_shadow(
-                        symbol=SYMBOL,
-                        rates=snapshot.get('rates'),
-                        session=snapshot.get('session', 'UNKNOWN'),
-                        market_regime=snapshot.get('market_regime', 'UNKNOWN'),
-                        confidence_pct=(snapshot.get('confidence') or {}).get('pct', 50)
-                        if isinstance(snapshot.get('confidence'), dict) else 50,
-                    )
-                except Exception as _secondary_shadow_err:
-                    print(f'⚠️ SECONDARY_SHADOW_ERROR (non-fatal): {_secondary_shadow_err}')
-            
             # V3.6: استدعاء دوري حقيقي للتريلينج المتقدم (break-even Stage1 +
             # ATR staged trailing Stage2) لكل الصفقات المفتوحة، لكل الاستراتيجيات
             # الأربع (كان قبلها معطّلاً فعليًا — غير مُستدعى من حلقة main على
@@ -1285,16 +3817,18 @@ def main():
             # فلتر الكومنت). هذا الاستدعاء مستقل تمامًا عن قرار الدخول لهذه
             # الدورة — يعمل دائمًا طالما توفر snapshot صالح.
             # Single coordination point for open-position management.
-            _position_management = manage_open_positions(
-                SYMBOL, snapshot.get('atr', 0.0)
-            )
-            if not _position_management.get('ok'):
-                print(
-                    f"⚠️ POSITION_MANAGER_DEGRADED | "
-                    f"errors={_position_management.get('errors', [])}"
+            if not weekly_market_close_blocked:
+                _position_management = manage_open_positions(
+                    SYMBOL,
+                    snapshot.get('management_atr', snapshot.get('atr', 0.0)),
                 )
-                time.sleep(CHECK_INTERVAL)
-                continue
+                if not _position_management.get('ok'):
+                    print(
+                        f"⚠️ POSITION_MANAGER_DEGRADED | "
+                        f"errors={_position_management.get('errors', [])}"
+                    )
+                    time.sleep(CHECK_INTERVAL)
+                    continue
 
             # V3.5 PHASE-1 POST-INCIDENT FIX: reconcile the Portfolio Risk
             # Authority's in-memory open_trades against MT5's real position
@@ -1369,17 +3903,17 @@ def main():
             if _PHASE2_AUTHORITY_AVAILABLE:
                 try:
                     phase2_authority = get_unified_authority()
-                    smc_phase2_result = phase2_authority.decide_for_strategy(
-                        'SMC', snapshot,
+                    strategy_phase2_result = phase2_authority.decide_for_strategy(
+                        active_strategy, snapshot,
                         risk_limits_hit=snapshot.get('risk_limits_hit', False),
-                        cooldown_active=_cooldown_active_for('SMC'),
+                        cooldown_active=_cooldown_active_for(active_strategy),
                         daily_loss_capped=limits.get('daily_used', 0) >= limits.get('daily_limit', 0),
                         hour=now.hour,
                         minute=now.minute,
                     )
-                    if smc_phase2_result:
-                        authority_result = smc_phase2_result
-                        print(f"[PHASE2] SMC Authority | Decision: {smc_phase2_result.decision} | Score: {smc_phase2_result.composite_score:.1f}")
+                    if strategy_phase2_result:
+                        authority_result = strategy_phase2_result
+                        print(f"[PHASE2] {active_strategy} Authority | Decision: {strategy_phase2_result.decision} | Score: {strategy_phase2_result.composite_score:.1f}")
                 except Exception as e:
                     print(f"⚠️ [PHASE2] SMC authority warning: {e}")
 
@@ -1394,9 +3928,41 @@ def main():
                 )
             runtime_decision = decision_to_runtime_format(authority_result)
             print(format_authority_log(authority_result))
+            _log_strategy_status(
+                active_strategy,
+                (
+                    'AUTHORIZED'
+                    if runtime_decision.get('approved')
+                    else 'BLOCKED'
+                ),
+                (
+                    getattr(authority_result, 'decision', None)
+                    or getattr(authority_result, 'hard_block_reason', None)
+                    or 'AUTHORITY_REJECTED'
+                ),
+                bar_time=snapshot.get('decision_bar_time'),
+                signal=snapshot.get('signal'),
+            )
             
             _mode_val = runtime_decision.get('mode', 'NONE')
             _quality_mode = snapshot.get('quality_gate', {}).get('mode', 'N/A')
+            from core.trade_event_ledger import (
+                build_entry_attribution,
+                create_candidate_id,
+                create_snapshot_correlation_id,
+            )
+            _entry_attribution = build_entry_attribution(snapshot, runtime_decision)
+            _candidate_decision_id = create_snapshot_correlation_id(
+                snapshot,
+                symbol=SYMBOL,
+                strategy=active_strategy,
+            )
+            _candidate_id = create_candidate_id(
+                symbol=SYMBOL,
+                strategy=active_strategy,
+                signal=str(snapshot.get('signal') or ''),
+                decision_bar_time=snapshot.get('decision_bar_time'),
+            )
             print(
                 f'V3-FIXED gate: quality={_quality_mode} '
                 f'authority={_mode_val}'
@@ -1426,6 +3992,11 @@ def main():
                         mtf_strength=int(snapshot.get('mtf_strength', 0) or 0),
                         execution_grade=str(_exec_grade or 'UNKNOWN'),
                         daily_bias_alignment=bool(snapshot.get('daily_bias_aligned', False)),
+                        candidate_id=_candidate_id or None,
+                        symbol=SYMBOL,
+                        strategy=active_strategy,
+                        direction=str(snapshot.get('signal') or ''),
+                        decision_bar_time=snapshot.get('decision_bar_time'),
                     )
                     if _central_opp_rank and not _central_opp_rank.should_reject:
                         _central_risk_multiplier = _central_opp_rank.risk_adjustment
@@ -1443,12 +4014,13 @@ def main():
             # runtime_decision, snapshot, or any core state — never raises
             # (log_faie_shadow_decision swallows every failure internally),
             # and is entirely gated behind FAIE_SHADOW_LOGGING_ENABLED
-            # (defaults to False).
+            # (enabled by default).
             # =================================================================
-            if _FAIE_SHADOW_AVAILABLE:
+            if _FAIE_SHADOW_AVAILABLE and _candidate_id:
                 try:
-                    _log_faie_shadow_decision(
+                    _faie_logged = _log_faie_shadow_decision(
                         snapshot['decision_context'],
+                        candidate_id=_candidate_id or None,
                         real_decision_summary={
                             'decision': getattr(authority_result, 'decision', None),
                             'composite_score': getattr(authority_result, 'composite_score', None),
@@ -1456,6 +4028,8 @@ def main():
                             'size_mode': getattr(authority_result, 'size_mode', None),
                         },
                     )
+                    if not _faie_logged:
+                        print("[FAIE] Shadow decision was not persisted (non-fatal)")
                 except Exception as _faie_shadow_err:
                     # Defense in depth: log_faie_shadow_decision already
                     # catches everything internally and returns False on
@@ -1476,13 +4050,17 @@ def main():
                 try:
                     from core.entry_controller import plan_entry, log_entry_plan
                     _ep_sig = str(snapshot.get('signal', 'NONE') or 'NONE').upper()
-                    if _ep_sig in ('BUY', 'SELL'):
+                    if _ep_sig in ('BUY', 'SELL') and _candidate_id:
                         _ep = plan_entry(
-                            signal_id=f"hb-{datetime.now(timezone.utc).isoformat()}",
+                            signal_id=_candidate_id or None,
+                            candidate_id=_candidate_id or None,
+                            decision_bar_time=snapshot.get('decision_bar_time'),
                             symbol=SYMBOL,
                             direction=_ep_sig,
                             signal_price=float(snapshot.get('entry_price', 0) or 0),
                             atr=float(snapshot.get('atr', 0) or 0),
+                            baseline_sl_dist=float(snapshot.get('sl_dist', 0) or 0),
+                            baseline_tp_dist=float(snapshot.get('tp_dist', 0) or 0),
                             structure_analysis=snapshot.get('structure_analysis'),
                             strategy=snapshot.get('strategy') or 'SMC',
                         )
@@ -1523,41 +4101,59 @@ def main():
                         or 'UNKNOWN'
                     )
                     
-                    log_rejected_shadow({
-                        'signal_id': f"hb-{datetime.now(timezone.utc).isoformat()}",
-                        'symbol': SYMBOL,
-                        'direction': snapshot.get('signal', 'NONE'),
-                        'signal_time': datetime.now(timezone.utc).isoformat(),
-                        'entry_price': float(snapshot.get('entry_price', 0) or 0),
-                        'sl_dist': float(snapshot.get('sl_dist', 0) or 0),
-                        'tp_dist': float(snapshot.get('tp_dist', 0) or 0),
-                        'regime': snapshot.get('market_regime', 'UNKNOWN'),
-                        'session': snapshot.get('session', 'UNKNOWN'),
-                        'strategy': getattr(_cf_ctx, 'strategy', None) or snapshot.get('strategy') or 'SMC',
-                        'confidence': _cf_conf.get('pct') if isinstance(_cf_conf, dict) else _cf_conf,
-                        'quality_score': snapshot.get('quality_score', 0),
-                        'reject_reason': _cf_rejection_reason,
-                        'gate_stage': _cf_gate_stage,  # Which gate actually rejected
-                        'quality_gate_mode': _cf_quality_mode,  # Quality gate output
-                        'verdict': _cf_verdict,  # Authority verdict (PASS_FULL/PASS_REDUCED/HARD_BLOCK)
-                        # Configuration cohort metadata makes the one-week
-                        # Shadow comparison auditable after a policy change.
-                        'sltp_mode': 'ATR_PROFILE',
-                        'config_revision': 'recovery_atr_v1',
-                        'tp1_rr': float(MULTI_TP_PROFILE.get(
-                            str(getattr(_cf_ctx, 'strategy', None) or snapshot.get('strategy') or 'SMC').upper(),
-                            MULTI_TP_PROFILE.get('SMC', {}),
-                        ).get('tp1_rr', 0.0) or 0.0),
-                        'tp1_pct': float(MULTI_TP_PROFILE.get(
-                            str(getattr(_cf_ctx, 'strategy', None) or snapshot.get('strategy') or 'SMC').upper(),
-                            MULTI_TP_PROFILE.get('SMC', {}),
-                        ).get('tp1_pct', 0.0) or 0.0),
-                        'breakeven_buffer_atr': float(BREAKEVEN_BUFFER_ATR),
-                        'risk_per_trade_percent': float(RISK_PER_TRADE_PERCENT),
-                        'max_lot': float(MAX_LOT),
-                    })
-            except Exception:
-                pass
+                    _shadow_signal_id = _candidate_id
+                    if not _shadow_signal_id:
+                        print(
+                            '[SHADOW] Rejected signal not logged: closed decision-bar '
+                            'timestamp is unavailable'
+                        )
+                        _shadow_logged = False
+                    else:
+                        _shadow_logged = log_rejected_shadow({
+                            'signal_id': _shadow_signal_id,
+                            'candidate_id': _candidate_id,
+                            'decision_id': _candidate_decision_id or None,
+                            'symbol': SYMBOL,
+                            'direction': snapshot.get('signal', 'NONE'),
+                            'signal_time': datetime.now(timezone.utc).isoformat(),
+                            'decision_bar_time': snapshot.get('decision_bar_time'),
+                            'entry_price': float(snapshot.get('entry_price', 0) or 0),
+                            'sl_dist': float(snapshot.get('sl_dist', 0) or 0),
+                            'tp_dist': float(snapshot.get('tp_dist', 0) or 0),
+                            'atr': float(snapshot.get('atr', 0) or 0),
+                            'regime': snapshot.get('market_regime', 'UNKNOWN'),
+                            'session': snapshot.get('session', 'UNKNOWN'),
+                            'strategy': getattr(_cf_ctx, 'strategy', None) or snapshot.get('strategy') or 'SMC',
+                            'confidence': _cf_conf.get('pct') if isinstance(_cf_conf, dict) else _cf_conf,
+                            'quality_score': snapshot.get('quality_score', 0),
+                            'reject_reason': _cf_rejection_reason,
+                            'gate_stage': _cf_gate_stage,
+                            'quality_gate_mode': _cf_quality_mode,
+                            'verdict': _cf_verdict,
+                            'entry_reason': _entry_attribution['entry_reason'],
+                            'entry_conditions': _entry_attribution['entry_conditions'],
+                            'entry_evidence': _entry_attribution['entry_evidence'],
+                            'sltp_mode': 'ATR_PROFILE',
+                            'config_revision': 'recovery_atr_v1',
+                            'tp1_rr': float(MULTI_TP_PROFILE.get(
+                                str(getattr(_cf_ctx, 'strategy', None) or snapshot.get('strategy') or 'SMC').upper(),
+                                MULTI_TP_PROFILE.get('SMC', {}),
+                            ).get('tp1_rr', 0.0) or 0.0),
+                            'tp1_pct': float(MULTI_TP_PROFILE.get(
+                                str(getattr(_cf_ctx, 'strategy', None) or snapshot.get('strategy') or 'SMC').upper(),
+                                MULTI_TP_PROFILE.get('SMC', {}),
+                            ).get('tp1_pct', 0.0) or 0.0),
+                            'breakeven_buffer_atr': float(BREAKEVEN_BUFFER_ATR),
+                            'risk_per_trade_percent': float(RISK_PER_TRADE_PERCENT),
+                            'max_lot': float(MAX_LOT),
+                        })
+                    if not _shadow_logged:
+                        print(
+                            '[REJECTED_SHADOW] record was not persisted '
+                            f'for signal={_shadow_signal_id}'
+                        )
+            except Exception as _rejected_shadow_error:
+                print(f'⚠️ REJECTED_SHADOW_LOG_FAILED: {_rejected_shadow_error}')
 
             # =================================================================
             # FER3ON PHASE 4+5 — DECISION LEDGER + OPPORTUNITY ALLOCATOR.
@@ -1581,6 +4177,9 @@ def main():
                     'reason': str(_mode_val or 'UNKNOWN'),
                     'confidence': _dl_conf.get('pct') if isinstance(_dl_conf, dict) else _dl_conf,
                     'quality_score': snapshot.get('quality_score', 0),
+                    'entry_reason': _entry_attribution['entry_reason'],
+                    'entry_conditions': _entry_attribution['entry_conditions'],
+                    'entry_evidence': _entry_attribution['entry_evidence'],
                     'mode': 'LIVE',
                 })
             except Exception:
@@ -1617,7 +4216,7 @@ def main():
             # Does NOT modify runtime_decision, snapshot, or any core state.
             # Any error here is caught and logged — never affects trading.
             # =================================================================
-            if _PHASE3_AVAILABLE:
+            if _PHASE3_AVAILABLE and _candidate_id:
                 try:
                     _p3_open_trades = []
                     try:
@@ -1627,6 +4226,7 @@ def main():
                         pass
 
                     _p3_input = Phase3Input(
+                        candidate_id=_candidate_id or "",
                         strategy=snapshot.get('decision_context', {}).strategy
                             if hasattr(snapshot.get('decision_context', {}), 'strategy')
                             else snapshot.get('strategy', 'SMC'),
@@ -1669,11 +4269,66 @@ def main():
 
             # =================================================================
             # V3.0.1-SLTP-FIXED: LOSS-PAUSE GUARD
-            # بعد 3 صفقات خاسرة متتالية → انتظر CHoCH/BOS جديد
+            # بعد خسارتين متتاليتين → انتظر إشارة CHoCH/BOS جديدة
             # =================================================================
+            history_sync = {}
+            try:
+                history_sync = sync_mt5_history(
+                    offset_seconds=_mt5_utc_offset_seconds
+                )
+                if history_sync.get('error'):
+                    raise RuntimeError(history_sync['error'])
+                _register_confirmed_close_events(history_sync)
+                if history_sync.get('close_events'):
+                    try:
+                        from core.exit_manager import resolve_exit_outcomes
+                        _exit_result = resolve_exit_outcomes(
+                            _resolver_candles_cache
+                        )
+                        if not _exit_result.get('ok'):
+                            print(
+                                '[EXIT_SHADOW] Outcome resolver deferred: '
+                                f"{_exit_result.get('reason', 'unknown reason')}"
+                            )
+                    except Exception as _exit_shadow_error:
+                        print(
+                            f'⚠️ EXIT_SHADOW_RESOLUTION_FAILED: '
+                            f'{_exit_shadow_error}'
+                        )
+                    try:
+                        sync_csv_to_truth_layer()
+                        from analytics.truth_layer import persist_daily_report
+                        from analytics.setup_analyzer import persist_setup_analysis_report
+                        persist_daily_report()
+                        _setup_report = persist_setup_analysis_report()
+                        print(
+                            '[TRADE_ANALYTICS] close outcomes updated | '
+                            f"closed={len(history_sync['close_events'])} "
+                            f"strategies={len(_setup_report.get('strategies', {}))}"
+                        )
+                    except Exception as _analytics_error:
+                        print(f'⚠️ TRADE_ANALYTICS_REFRESH_FAILED: {_analytics_error}')
+                    try:
+                        from analytics.shadow_system_report import persist_shadow_system_report
+                        shadow_report = persist_shadow_system_report()
+                        print(
+                            '[SHADOW_SYSTEM_REVIEW] refreshed after close | '
+                            f"decisions_due={shadow_report['summary']['decision_required_count']}"
+                        )
+                    except Exception as _shadow_report_error:
+                        print(
+                            '⚠️ SHADOW_SYSTEM_REVIEW_FAILED after close: '
+                            f'{_shadow_report_error}'
+                        )
+            except Exception as exc:
+                print(f'🛑 CLOSE_SYNC_BLOCK | cannot confirm recent MT5 closes: {exc}')
+                time.sleep(CHECK_INTERVAL)
+                continue
+
             loss_pause = evaluate_loss_pause(
                 snapshot_or_symbol=snapshot,
                 market_regime=snapshot.get('market_regime'),
+                now=now,
             )
             if not loss_pause.get('trading_allowed', True):
                 print(
@@ -1682,11 +4337,6 @@ def main():
                 )
                 # skip rest of cycle, but still run post-sync, watchdog, etc.
                 regime = snapshot.get('market_regime')
-                history_sync = {}
-                try:
-                    history_sync = sync_mt5_history()
-                except Exception:
-                    pass
                 try:
                     update_certification_progress()
                 except Exception:
@@ -1698,10 +4348,11 @@ def main():
                 except Exception:
                     pass
                 loss_pause_status = get_loss_pause_status()
+                telegram_status = check_telegram_health()
                 run_watchdog_cycle(
                     mt5_available=MT5_AVAILABLE,
                     memory_available=True,
-                    telegram_available=True,
+                    telegram_available=telegram_status["available"],
                     cpu_ok=True,
                     db_ok=True,
                     production_ready=_system_startup_ready,
@@ -1718,17 +4369,15 @@ def main():
                     ai_memory_healthy=True,
                     ai_memory_rows=0,
                     db_latency_ms=0.0,
-                    telegram_latency_ms=0.0,
+                    telegram_latency_ms=telegram_status["latency_ms"] or 0.0,
                     loop_latency_sec=time.time() - loop_start,
                     historical_degradation=1 if loss_pause_status.get('pause_active') else 0,
                 )
                 time.sleep(CHECK_INTERVAL)
                 continue
 
-            # CRITICAL FIX #1: Move reconciliation BEFORE runners to ensure
-            # position state is fresh when runners call evaluate_risk().
-            # Reconciliation updates _STATE.open_trades, and runners depend on
-            # accurate position counts for per-strategy caps.
+            # Reconcile before evaluating the primary strategy so position
+            # state is fresh for risk checks.
             if MT5_AVAILABLE and mt5 is not None:
                 try:
                     _live_positions_pre_runners = mt5.positions_get(symbol=SYMBOL)
@@ -1741,54 +4390,30 @@ def main():
                 except Exception as exc:
                     print(f'⚠️ pre-runner reconciliation (non-fatal): {exc}')
             
-            # Secondary strategies are evaluated independently. The SMC
-            # decision is not a global signal veto; portfolio risk remains
-            # the shared global constraint inside each runner.
-            try:
-                from core.settings import (
-                    SECONDARY_STRATEGY_LIVE_AUTHORITY_ENABLED,
-                    MICRO_LIVE_ENABLED,
-                    SCALP_LIVE_ENABLED,
-                    SWING_LIVE_ENABLED,
-                )
-                parallel_results = trigger_parallel_strategy_runners(
-                    snapshot,
-                    # Capability flags do not grant authority. Execution
-                    # requires the explicit secondary authority gate.
-                    allow_execution=SECONDARY_STRATEGY_LIVE_AUTHORITY_ENABLED,
-                    enabled_strategies={
-                        'MICRO': SECONDARY_STRATEGY_LIVE_AUTHORITY_ENABLED and MICRO_LIVE_ENABLED,
-                        'SCALP': SECONDARY_STRATEGY_LIVE_AUTHORITY_ENABLED and SCALP_LIVE_ENABLED,
-                        'SWING': SECONDARY_STRATEGY_LIVE_AUTHORITY_ENABLED and SWING_LIVE_ENABLED,
-                    },
-                )
-                for strategy_name, result in parallel_results.items():
-                    reason = result.get('reason', 'OK') if isinstance(result, dict) else str(result)
-                    opened = bool(result.get('opened', False)) if isinstance(result, dict) else False
-                    print(f'[PHASE1E] {strategy_name} runner: opened={opened} reason={reason}')
-            except Exception as trigger_exc:
-                print(f'🛑 [PHASE1E] parallel strategy runner blocked: {trigger_exc}')
-
             # ─────────────────────────────────────────────────────────────
             # FER3ON ARCHITECTURE FIX #1: SNAPSHOT FRESHNESS
             # Before SMC execution, rebuild snapshot to ensure prices, ATR,
             # and market structure reflect current market state (not 5+ sec old).
-            # Runners already executed on the original snapshot; SMC gets fresh data.
+            # The primary strategy gets fresh data before execution.
             # ─────────────────────────────────────────────────────────────
             if runtime_decision.get('approved'):
                 try:
-                    snapshot_fresh = _build_live_snapshot(SYMBOL)
+                    snapshot_fresh = _build_live_snapshot(
+                        SYMBOL,
+                        strategy=active_strategy,
+                    )
                     if (
                         snapshot_fresh
                         and snapshot_fresh.get('ready') is True
-                        and snapshot_fresh.get('signal') in ('BUY', 'SELL')
+                        and snapshot_fresh.get('signal') == snapshot.get('signal')
+                        and snapshot_fresh.get('strategy') == active_strategy
                         and isinstance(snapshot_fresh.get('quality_gate'), dict)
                         and isinstance(snapshot_fresh.get('execution'), dict)
                     ):
                         snapshot = snapshot_fresh
                         print(f'[FRESHNESS] Snapshot refreshed | Price: {snapshot.get("entry_price", 0):.2f} | ATR: {snapshot.get("atr", 0):.2f}')
                     elif snapshot_fresh:
-                        print('[FRESHNESS] Incomplete snapshot ignored; retaining previous valid snapshot')
+                        print('[FRESHNESS] Signal, strategy, or fields changed; retaining authority-reviewed snapshot')
                 except Exception as _snapshot_refresh_err:
                     print(f'⚠️ [FRESHNESS] Snapshot refresh failed (using stale): {_snapshot_refresh_err}')
 
@@ -1836,10 +4461,12 @@ def main():
                     _candle_gate.get('m5_aligned')
                     and _candle_gate.get('m15_aligned')
                 )
-                # SMC's signal engine remains unchanged. This downstream
-                # ceiling only prevents a full-size order without structural
-                # SMC confirmation and two aligned closed-timeframe candles.
-                if not (_smc_confirmed and _two_candle_confirmation):
+                strategy_confirmation = (
+                    _smc_confirmed and bool(_candle.get('confirmed'))
+                    if active_strategy == 'DAILY'
+                    else _smc_confirmed and _two_candle_confirmation
+                )
+                if not strategy_confirmation:
                     _effective_mode = 'REDUCED'
                 if _smc_grade == 'NONE':
                     _effective_mode = 'MICRO'
@@ -1848,7 +4475,7 @@ def main():
                 print(
                     f'V3-FIXED sizing: auth={_auth_mode} | qual={_qual_raw}→{_qual_mode} '
                     f'| effective={_effective_mode} '
-                    f'| smc={_smc_grade}/{_smc_confirmed} candles={_two_candle_confirmation} '
+                    f'| strategy={active_strategy} confirmed={strategy_confirmation} '
                     f'| exec_grade={_exec_grade_used} exec_approved={_exec_approved}'
                 )
 
@@ -1862,32 +4489,29 @@ def main():
 
                 if _PHASE5_ALLOCATOR_AVAILABLE and _opp_rank is not None:
                     print(f"[PHASE5-SMC] Using central ranking | Grade: {_opp_rank.grade} | Score: {_opp_rank.score:.0f}")
-                    
+                    _risk_multiplier_from_allocator = effective_risk_adjustment(
+                        _opp_rank,
+                        live_enabled=PHASE5_OPPORTUNITY_ALLOCATOR_LIVE_ENABLED,
+                    )
+
                     if _opp_rank.should_reject:
                         if PHASE5_OPPORTUNITY_ALLOCATOR_LIVE_ENABLED:
                             print(f"[PHASE5] ALLOCATOR_REJECT | {_opp_rank.reasoning}")
                             print('FINAL_DECISION: REJECTED_BY_ALLOCATOR')
                             time.sleep(CHECK_INTERVAL)
                             continue
-                        _risk_multiplier_from_allocator = PHASE5_ADVISORY_WEAK_RISK_MULTIPLIER
                         print(
                             f"[PHASE5] ADVISORY_WEAK | {_opp_rank.reasoning}"
-                            f" | risk_mult={_risk_multiplier_from_allocator:.2f}"
+                            " | live sizing unchanged"
                         )
                     else:
-                        _risk_multiplier_from_allocator = _opp_rank.risk_adjustment
-                        print(f"[PHASE5] Applying sizing: risk_mult={_risk_multiplier_from_allocator:.2f}")
+                        if PHASE5_OPPORTUNITY_ALLOCATOR_LIVE_ENABLED:
+                            print(f"[PHASE5] Applying sizing: risk_mult={_risk_multiplier_from_allocator:.2f}")
+                        else:
+                            print("[PHASE5] ADVISORY_ONLY | live sizing unchanged")
 
-                # FER3ON FINAL [EXPOSURE-3]: was `round(max(0.10, min(0.75,
-                # 0.50 * risk_multiplier)), 3)` — a hardcoded 0.50% base with
-                # no connection to settings.RISK_PER_TRADE_PERCENT. On this
-                # account's $200-$1000 range that meant every real value here
-                # (0.10-0.75%) was too small for calculate_smart_lot's
-                # MIN_LOT_RISK_GUARD to ever pass at $200 — it would silently
-                # skip every SMC trade. Now anchored to the same single
-                # source of truth as every other strategy, floored so it
-                # can't silently stop trading. See FER3ON_FINAL_CHANGELOG.md
-                # [EXPOSURE-3].
+                # This remains the nominal sizing input; the final stop-loss
+                # risk is independently capped against the live 10% limit.
                 _auth_risk_mult = float(runtime_decision.get('risk_multiplier', 0.5) or 0.5)
                 _combined_risk_mult = _auth_risk_mult * _risk_multiplier_from_allocator
                 risk_percent = round(max(
@@ -1950,7 +4574,7 @@ def main():
                 sync_portfolio_equity(current_live_balance)
 
                 risk_decision = evaluate_risk(
-                    strategy='SMC',
+                    strategy=active_strategy,
                     direction=snapshot['signal'],
                     requested_risk_percent=risk_percent,
                     candidate_meta={'symbol': SYMBOL},
@@ -1960,7 +4584,7 @@ def main():
                 try:
                     from analytics.authority_impact import record_risk_decision
                     record_risk_decision(
-                        strategy='SMC', direction=snapshot['signal'],
+                        strategy=active_strategy, direction=snapshot['signal'],
                         requested_risk_percent=risk_percent, decision=risk_decision,
                     )
                 except Exception as _impact_log_err:
@@ -2012,29 +4636,33 @@ def main():
                     brain_score=snapshot['brain'].get('master_score', 50),
                     session_score=snapshot['decision_context'].context_score,
                     aggression_mode='SMART',
-                    strategy='SMC',
+                    strategy=active_strategy,
                     market_regime=snapshot['market_regime'],
                     size_mode=_effective_mode,
+                    structural_stop=(
+                        (snapshot.get('adaptive_sltp') or {}).get(
+                            'selected_stop_source'
+                        ) == 'structure'
+                    ),
                 )
                 print(f'POSITION SIZING | raw_lot={raw_lot} final_lot={lot} adjustments={lot_adjustments}')
                 if lot > MAX_LOT:
                     lot = MAX_LOT
                     print(f'🛡 LOT_CAPPED | to MAX_LOT={MAX_LOT}')
 
-                if _cooldown_active_for('SMC'):
-                    print(f"🛑 COOLDOWN_BLOCK | SMC | {TRADE_COOLDOWN}s window")
+                if _cooldown_active_for(active_strategy):
+                    print(f"🛑 COOLDOWN_BLOCK | {active_strategy} | {TRADE_COOLDOWN}s window")
                     time.sleep(CHECK_INTERVAL)
                     continue
 
                 if lot > 0 and MT5_AVAILABLE and SHADOW_ONLY_RUNTIME:
+                    _virtual_id = _candidate_id
                     try:
                         from analytics.shadow_counterfactual import log_virtual_shadow
-                        _virtual_id = str(snapshot.get('signal_id') or '')
-                        if not _virtual_id:
-                            _virtual_id = f"virtual-{snapshot.get('signal', 'NONE')}-{snapshot.get('entry_price', current_price)}-{snapshot.get('atr', 0)}"
-                        if _virtual_id not in _virtual_shadow_seen:
-                            log_virtual_shadow({
+                        if _virtual_id and _virtual_id not in _virtual_shadow_seen:
+                            _virtual_logged = log_virtual_shadow({
                                 'signal_id': _virtual_id,
+                                'candidate_id': _candidate_id,
                                 'symbol': SYMBOL,
                                 'direction': snapshot.get('signal', 'NONE'),
                                 'signal_time': datetime.now(timezone.utc).isoformat(),
@@ -2044,18 +4672,27 @@ def main():
                                 'atr': float(snapshot.get('atr', 0) or 0),
                                 'regime': snapshot.get('market_regime', 'UNKNOWN'),
                                 'session': snapshot.get('session', 'UNKNOWN'),
-                                'strategy': 'SMC',
+                                'strategy': active_strategy,
                                 'confidence': (snapshot.get('confidence') or {}).get('pct', 0) if isinstance(snapshot.get('confidence'), dict) else snapshot.get('confidence', 0),
                                 'quality_score': snapshot.get('quality_score', 0),
                                 'config_revision': 'recovery_atr_v1',
                                 'sltp_mode': 'ATR_PROFILE',
                                 'virtual_reason': 'SHADOW_ONLY_RUNTIME',
                             })
-                            _virtual_shadow_seen.add(_virtual_id)
+                            if _virtual_logged:
+                                _virtual_shadow_seen.add(_virtual_id)
+                                _virtual_shadow_failed.discard(_virtual_id)
+                            elif _virtual_id not in _virtual_shadow_failed:
+                                print(f'⚠️ VIRTUAL_SHADOW_LOG_ERROR: record was not persisted for signal {_virtual_id}; will retry')
+                                _virtual_shadow_failed.add(_virtual_id)
                     except Exception as _virtual_shadow_err:
-                        print(f'⚠️ VIRTUAL_SHADOW_LOG_ERROR: {_virtual_shadow_err}')
+                        if _virtual_id not in _virtual_shadow_failed:
+                            print(f'⚠️ VIRTUAL_SHADOW_LOG_ERROR: {_virtual_shadow_err}; will retry signal {_virtual_id}')
+                            _virtual_shadow_failed.add(_virtual_id)
 
                 if lot > 0 and MT5_AVAILABLE and not SHADOW_ONLY_RUNTIME:
+
+                    from core.sl_tp_finalizer import is_structural_stop
 
                     request = _build_order_request(
                         snapshot['signal'],
@@ -2063,18 +4700,89 @@ def main():
                         snapshot['sl_dist'],
                         snapshot['tp_dist'],
                         atr=snapshot.get('atr', 0.0),
-                        strategy='SMC',
+                        strategy=active_strategy,
+                        tick=snapshot.get('tick'),
+                        structural_stop=is_structural_stop(
+                            snapshot.get('adaptive_sltp')
+                        ),
+                        market_regime=snapshot.get('market_regime'),
+                        confidence=snapshot.get('confidence', 1.0),
+                        limit_price=(
+                            snapshot.get('entry_price')
+                            if active_strategy == 'SMC' else None
+                        ),
                     )
+                    if request.get('valid') is False:
+                        print(
+                            '🛑 ORDER_BUILD_BLOCKED | '
+                            f"{request.get('reason', 'INVALID_REQUEST')}"
+                        )
+                        time.sleep(CHECK_INTERVAL)
+                        continue
+                    if active_strategy == 'SMC':
+                        final_rr = _finalized_reward_risk(
+                            request.get('price'),
+                            request.get('sl'),
+                            request.get('tp'),
+                        )
+                        if final_rr < MIN_RR_RATIO:
+                            print(
+                                '🛑 ORDER_BUILD_BLOCKED | '
+                                f'FINALIZED_RR_BELOW_MINIMUM '
+                                f'rr={final_rr:.3f} minimum={MIN_RR_RATIO:.3f}'
+                            )
+                            time.sleep(CHECK_INTERVAL)
+                            continue
 
                     _snap_structure = snapshot.get('structure') or {}
                     _snap_structure_analysis = snapshot.get('structure_analysis') or {}
                     _snap_liquidity = snapshot.get('liquidity') or {}
                     _liq_bias = _snap_liquidity.get('bias')
                     _liq_map_dir = 'UP' if _liq_bias == 'BUY' else 'DOWN' if _liq_bias == 'SELL' else 'NEUTRAL'
+                    from core.trade_event_ledger import (
+                        append_trade_event,
+                        create_trade_correlation_id,
+                    )
+                    _stop_diagnostics = snapshot.get('adaptive_sltp') or {}
+                    _stop_anchor = _stop_diagnostics.get('selected_stop_anchor') or {}
+                    _decision_id = create_trade_correlation_id(
+                        symbol=SYMBOL,
+                        strategy=active_strategy,
+                        signal=snapshot['signal'],
+                        decision_bar_time=snapshot.get('decision_bar_time'),
+                        entry_price=request.get('price'),
+                        stop_loss=request.get('sl'),
+                        take_profit=request.get('tp'),
+                    )
+                    _entry_attribution = build_entry_attribution(
+                        snapshot, runtime_decision
+                    )
+                    append_trade_event(
+                        'DECISION',
+                        _decision_id,
+                        candidate_id=_candidate_id or None,
+                        symbol=SYMBOL,
+                        strategy=active_strategy,
+                        signal=snapshot['signal'],
+                        decision_bar_time=snapshot.get('decision_bar_time'),
+                        atr=float(snapshot.get('atr', 0) or 0),
+                        entry_price=request.get('price'),
+                        stop_loss=request.get('sl'),
+                        take_profit=request.get('tp'),
+                        stop_source=_stop_diagnostics.get('selected_stop_source'),
+                        stop_anchor=_stop_anchor,
+                        stop_selection_reason=_stop_diagnostics.get('stop_selection_reason'),
+                        stop_timeframe=_stop_diagnostics.get('stop_timeframe'),
+                        stop_reason=_stop_diagnostics.get('stop_reason'),
+                        stop_buffer=_stop_diagnostics.get('structure_buffer'),
+                        entry_reason=_entry_attribution['entry_reason'],
+                        entry_conditions=_entry_attribution['entry_conditions'],
+                        entry_evidence=_entry_attribution['entry_evidence'],
+                    )
 
                     result = execute_trade(
                         request=request,
-                        strategy='SMC',
+                        strategy=active_strategy,
                         signal=snapshot['signal'],
                         lot=lot,
                         sl_dist=snapshot['sl_dist'],
@@ -2088,7 +4796,7 @@ def main():
                         market_regime=snapshot['market_regime'],
                         atr=snapshot['atr'],
                         session=snapshot['session'],
-                        magic=SMC_MAGIC,
+                        magic=DAILY_MAGIC if active_strategy == 'DAILY' else SMC_MAGIC,
                         tp_tiers=snapshot.get('tp_tiers'),
                         choch_state=_snap_structure.get('structure', 'UNKNOWN'),
                         choch_strength=_snap_structure_analysis.get('choch_strength', 'WEAK'),
@@ -2097,12 +4805,68 @@ def main():
                         mtf_strength=snapshot.get('mtf_strength', 0),
                         mtf_structural=1 if _snap_structure.get('mtf_aligned') else 0,
                         size_mode=_effective_mode,
-
+                        decision_id=_decision_id,
+                        stop_diagnostics=_stop_diagnostics,
+                        entry_reason=_entry_attribution['entry_reason'],
+                        entry_conditions=_entry_attribution['entry_conditions'],
+                        entry_evidence=_entry_attribution['entry_evidence'],
+                    )
+                    append_trade_event(
+                        'DECISION_EXECUTION_RESULT',
+                        _decision_id,
+                        retcode=(
+                            result.get('retcode')
+                            if isinstance(result, dict)
+                            else getattr(result, 'retcode', None)
+                        ),
+                        comment=(
+                            result.get('comment')
+                            if isinstance(result, dict)
+                            else getattr(result, 'comment', None)
+                        ),
+                        order_ticket=(
+                            result.get('order')
+                            if isinstance(result, dict)
+                            else getattr(result, 'order', None)
+                        ),
+                        deal_ticket=(
+                            result.get('deal')
+                            if isinstance(result, dict)
+                            else getattr(result, 'deal', None)
+                        ),
+                        fill_price=(
+                            result.get('price')
+                            if isinstance(result, dict)
+                            else getattr(result, 'price', None)
+                        ),
+                        fill_volume=(
+                            result.get('volume')
+                            if isinstance(result, dict)
+                            else getattr(result, 'volume', None)
+                        ),
                     )
 
-                    if result is not None and getattr(result, "retcode", None) == mt5.TRADE_RETCODE_DONE:
-                        print(f'✅ TRADE OPENED | ticket={result.order} lot={lot}')
-                        _register_trade_opened('SMC')
+                    if (
+                        request.get('action') == mt5.TRADE_ACTION_PENDING
+                        and isinstance(result, dict)
+                        and result.get('retcode') == mt5.TRADE_RETCODE_PLACED
+                    ):
+                        print(
+                            '⏳ SMC LIMIT ORDER PLACED | '
+                            f"ticket={result.get('order')} entry={request['price']} "
+                            f"expires={request['expiration']}"
+                        )
+                    elif result is not None and getattr(result, "retcode", None) == mt5.TRADE_RETCODE_DONE:
+                        filled_lot = get_filled_volume(result, request.get('volume', lot))
+                        print(f'✅ TRADE OPENED | ticket={result.order} lot={filled_lot}')
+                        _register_trade_opened(active_strategy)
+                        _log_strategy_status(
+                            active_strategy,
+                            'OPENED',
+                            'ORDER_FILLED',
+                            bar_time=snapshot.get('decision_bar_time'),
+                            signal=snapshot.get('signal'),
+                        )
                         if snapshot.get('session') == 'OFF_HOURS':
                             _register_off_hours_trade()
                         
@@ -2117,7 +4881,7 @@ def main():
                             try:
                                 _counter_pos = get_counter_position(
                                     original_signal=snapshot['signal'],
-                                    original_lot=lot,
+                                    original_lot=filled_lot,
                                     original_sl=snapshot['sl_dist'],
                                     original_tp=snapshot['tp_dist'],
                                 )
@@ -2138,16 +4902,16 @@ def main():
                             _entry_price_val = float(getattr(result, 'price', 0) or 0)
                             _sl_price_val = float(request.get('sl', 0) or 0)
                             _realized_risk_pct = compute_realized_risk_percent(
-                                lot=float(lot),
+                                lot=filled_lot,
                                 entry_price=_entry_price_val,
                                 sl_price=_sl_price_val,
                                 balance=_account_balance(),
                             )
                             record_trade_open(
                                 ticket=int(result.order),
-                                strategy='SMC',
+                                strategy=active_strategy,
                                 direction=snapshot['signal'],
-                                lot=float(lot),
+                                lot=filled_lot,
                                 # FER3ON FINAL [EXPOSURE-1]: record the ACTUAL
                                 # realized risk (from final lot + SL), not the
                                 # nominal pre-sizing risk_percent — see
@@ -2190,8 +4954,6 @@ def main():
                 print(f'V3-FIXED blocked: AUTHORITY | {_block_reason}')
 
             try:
-                history_sync = sync_mt5_history()
-                _register_confirmed_close_events(history_sync)
                 certification = update_certification_progress()
                 analytics_result = analyze_trades()
                 metrics = analytics_result[1] if isinstance(analytics_result, tuple) else {}
@@ -2202,132 +4964,23 @@ def main():
                 certification = {}
 
             # =================================================================
-            # V3.0.1-SLTP-FIXED: تحديث عداد LOSS-PAUSE من آخر صفقة مغلقة
-            # =================================================================
-            try:
-                # الأسلوب 1: من history_sync (إذا أرجع آخر صفقة)
-                last_closed = None
-                if isinstance(history_sync, dict):
-                    last_closed = (
-                        history_sync.get('last_closed')
-                        or history_sync.get('last_deal')
-                        or history_sync.get('last_trade')
-                    )
-                # الأسلوب 2: من trades.csv (آخر صفقة مُضافة)
-                last_csv_row = None
-                try:
-                    import csv as _csv
-                    _trades_path = os.path.join(HISTORY_DIR, 'trades.csv')
-                    if os.path.exists(_trades_path):
-                        with open(_trades_path, 'r', encoding='utf-8') as _csvfile:
-                            _reader = list(_csv.DictReader(_csvfile))
-                            if _reader:
-                                last_csv_row = _reader[-1]
-                except Exception:
-                    last_csv_row = None
-
-                # الأسلوب 3: من mt5_trade_history.csv (كـ backup)
-                if last_csv_row is None:
-                    try:
-                        import csv as _csv2
-                        _mt5_path = os.path.join(HISTORY_DIR, 'mt5_trade_history.csv')
-                        if os.path.exists(_mt5_path):
-                            with open(_mt5_path, 'r', encoding='utf-8') as _cf2:
-                                _r2 = list(_csv2.DictReader(_cf2))
-                                if _r2:
-                                    last_csv_row = _r2[-1]
-                    except Exception:
-                        last_csv_row = None
-
-                # Never replay the last historical CSV row on every heartbeat.
-                # Only a close observed by this sync cycle may update the live
-                # loss-pause streak.
-                sync_added_close = (
-                    isinstance(history_sync, dict)
-                    and int(history_sync.get('synced', 0) or 0) > 0
-                    and not history_sync.get('close_events')
-                )
-                chosen = last_closed if isinstance(last_closed, dict) else (
-                    last_csv_row if sync_added_close else None
-                )
-                if chosen:
-                    _res = (
-                        chosen.get('result')
-                        or chosen.get('outcome')
-                        or chosen.get('Result')
-                        or ''
-                    )
-                    _profit_str = (
-                        chosen.get('profit')
-                        or chosen.get('Profit')
-                        or chosen.get('pnl')
-                        or '0'
-                    )
-                    try:
-                        _profit = float(_profit_str)
-                    except Exception:
-                        _profit = 0.0
-                    _ticket = (
-                        chosen.get('ticket')
-                        or chosen.get('order')
-                        or chosen.get('Ticket')
-                        or chosen.get('Order')
-                    )
-                    try:
-                        _ticket = int(_ticket) if _ticket is not None else None
-                    except Exception:
-                        _ticket = None
-
-                    # فقط إذا الصفقة لم تُسجّل من قبل في الـ guard
-                    _lp_state = get_loss_pause_status()
-                    _last_registered_ts = float(_lp_state.get('last_loss_timestamp') or 0.0)
-                    import time as _time_mod
-                    _now_ts = _time_mod.time()
-                    _too_recent = (_now_ts - _last_registered_ts) < 5.0  # debounce 5s
-
-                    if not _too_recent:
-                        if _res == 'LOSS' or _profit < 0:
-                            register_loss_pause_result(
-                                trade_result='LOSS',
-                                ticket=_ticket,
-                                profit=_profit,
-                            )
-                        elif _res == 'WIN' or _profit > 0:
-                            register_loss_pause_result(
-                                trade_result='WIN',
-                                ticket=_ticket,
-                                profit=_profit,
-                            )
-            except Exception as exc:
-                print(f'⚠️ LOSS_PAUSE_GUARD update skipped: {exc}')
-
-            # =================================================================
             # PHASE 3 — Notify trade close (updates STRATEGY_DNA, FINAL_BRAIN)
             # =================================================================
-            if _PHASE3_AVAILABLE and chosen:
-                try:
-                    _p3_was_winner = (_res == 'WIN' or _profit > 0)
-                    _p3_strategy = str(
-                        chosen.get('strategy') or chosen.get('Strategy') or 'SMC'
-                    )
-                    _p3_session = str(
-                        chosen.get('session') or snapshot.get('session', 'UNKNOWN') or 'UNKNOWN'
-                    )
-                    _p3_regime = str(
-                        chosen.get('market_regime') or snapshot.get('market_regime', 'UNKNOWN') or 'UNKNOWN'
-                    )
-                    _phase3_notify_trade_closed(
-                        ticket=int(_ticket) if _ticket else 0,
-                        strategy=_p3_strategy,
-                        session=_p3_session,
-                        regime=_p3_regime,
-                        was_winner=_p3_was_winner,
-                        profit=_profit,
-                        shadow_final_brain_decision=_last_phase3_shadow_decision,
-                        ml_prediction_timestamp=_last_phase3_ml_timestamp,
-                    )
-                except Exception as _p3_close_err:
-                    print(f"[PHASE3] Trade close notify error (non-fatal): {_p3_close_err}")
+            if _PHASE3_AVAILABLE:
+                for closed_event in history_sync.get('close_events', []):
+                    try:
+                        _phase3_notify_trade_closed(
+                            ticket=int(closed_event.get('ticket') or 0),
+                            strategy=str(closed_event.get('strategy') or 'UNKNOWN'),
+                            session=str(snapshot.get('session', 'UNKNOWN') or 'UNKNOWN'),
+                            regime=str(snapshot.get('market_regime', 'UNKNOWN') or 'UNKNOWN'),
+                            was_winner=closed_event.get('result') == 'WIN',
+                            profit=float(closed_event.get('profit') or 0.0),
+                            shadow_final_brain_decision=_last_phase3_shadow_decision,
+                            ml_prediction_timestamp=_last_phase3_ml_timestamp,
+                        )
+                    except Exception as _p3_close_err:
+                        print(f"[PHASE3] Trade close notify error (non-fatal): {_p3_close_err}")
             # =================================================================
             # END PHASE 3 TRADE CLOSE
             # =================================================================
@@ -2353,10 +5006,11 @@ def main():
                 except Exception as _ct_summary_err:
                     print(f"⚠️ [SMART-COUNTER] Summary calculation failed: {_ct_summary_err}")
             
+            telegram_status = check_telegram_health()
             run_watchdog_cycle(
                 mt5_available=MT5_AVAILABLE,
                 memory_available=True,
-                telegram_available=True,
+                telegram_available=telegram_status["available"],
                 cpu_ok=True,
                 db_ok=True,
                 production_ready=_system_startup_ready,
@@ -2373,7 +5027,7 @@ def main():
                 ai_memory_healthy=True,
                 ai_memory_rows=ai_memory_rows,
                 db_latency_ms=0.0,
-                telegram_latency_ms=0.0,
+                telegram_latency_ms=telegram_status["latency_ms"] or 0.0,
                 loop_latency_sec=time.time() - loop_start,
                 historical_degradation=0 if quota.get('remaining_total', 0) > 0 else 1,
             )
@@ -2387,7 +5041,7 @@ def main():
             # ═════════════════════════════════════════════════════════════
             cycle_elapsed = time.time() - loop_start
             if SHADOW_RUN_MAX_CYCLES and counter >= SHADOW_RUN_MAX_CYCLES:
-                print(f'Shadow cycle limit reached: {counter}. Exiting safely.')
+                print(f'Runtime cycle limit reached: {counter}. Exiting safely.')
                 break
             adaptive_sleep = max(1.0, CHECK_INTERVAL - cycle_elapsed)  # Min 1 second
             if cycle_elapsed > 5.0:  # Only log if processing was slow

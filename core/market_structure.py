@@ -249,21 +249,21 @@ def calculate_structure_penalty(
 # MAIN STRUCTURE ENGINE
 # =========================================
 
-def get_market_structure(symbol):
-
-    rates_h1 = mt5.copy_rates_from_pos(
-        symbol,
-        mt5.TIMEFRAME_H1,
-        0,
-        80
-    )
-
-    rates_h4 = mt5.copy_rates_from_pos(
-        symbol,
-        mt5.TIMEFRAME_H4,
-        0,
-        60
-    )
+def get_market_structure(symbol, *, rates_h1=None, rates_h4=None):
+    if rates_h1 is None:
+        rates_h1 = mt5.copy_rates_from_pos(
+            symbol,
+            mt5.TIMEFRAME_H1,
+            0,
+            80
+        )
+    if rates_h4 is None:
+        rates_h4 = mt5.copy_rates_from_pos(
+            symbol,
+            mt5.TIMEFRAME_H4,
+            0,
+            60
+        )
 
     if rates_h1 is None:
 
@@ -500,4 +500,3 @@ def get_market_structure_v63(symbol, signal=None):
 # =========================================
 
 get_market_structure_v51 = get_market_structure
-

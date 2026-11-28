@@ -23,6 +23,7 @@
 from __future__ import annotations
 
 import time
+import math
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
@@ -51,6 +52,7 @@ class Phase3Input:
     strategy: str = "UNKNOWN"
     signal: str = "NONE"
     symbol: str = "XAUUSD"
+    candidate_id: str = ""
     quality_score: float = 0.0
     confidence_pct: float = 0.0
     composite_score: float = 0.0
@@ -136,6 +138,7 @@ def run_phase3_shadow(inp: Phase3Input) -> Phase3Output:
                 open_trades=inp.open_trades,
                 account_balance=inp.account_balance,
                 equity=inp.equity,
+                candidate_id=inp.candidate_id or None,
             )
             output.portfolio_brain_score = pb_out.portfolio_brain_score
             output.warnings.extend(pb_out.warnings)
@@ -151,10 +154,19 @@ def run_phase3_shadow(inp: Phase3Input) -> Phase3Output:
         try:
             from core.phase3.gold_context_layer import (
                 evaluate_gold_context,
-                GoldMacroFactors,
+                load_gold_macro_factors,
             )
-            factors = inp.gold_macro_factors or GoldMacroFactors()
-            gc_out = evaluate_gold_context(factors=factors, signal=inp.signal)
+            if inp.gold_macro_factors is not None:
+                factors = inp.gold_macro_factors
+            else:
+                factors, macro_status = load_gold_macro_factors()
+                if factors is None:
+                    output.warnings.append(f"GOLD_CONTEXT: {macro_status}")
+            gc_out = evaluate_gold_context(
+                factors=factors,
+                signal=inp.signal,
+                candidate_id=inp.candidate_id or None,
+            )
             output.gold_context_score = gc_out.gold_context_score
             output.warnings.extend(gc_out.warnings)
             output.components_run.append("GOLD_CONTEXT_LAYER")
@@ -200,6 +212,7 @@ def run_phase3_shadow(inp: Phase3Input) -> Phase3Output:
                 strategy=inp.strategy,
                 session=inp.session,
                 regime=inp.market_regime,
+                candidate_id=inp.candidate_id or None,
             )
             output.strategy_dna_rank = dna_out.context_adjusted_score
             output.components_run.append("STRATEGY_DNA")
@@ -227,6 +240,7 @@ def run_phase3_shadow(inp: Phase3Input) -> Phase3Output:
                 strategy_dna_rank=output.strategy_dna_rank,
                 session=inp.session,
                 market_regime=inp.market_regime,
+                extra={"candidate_id": inp.candidate_id},
             )
             fb_out = evaluate_shadow(fb_inp)
             output.final_brain_decision = fb_out.shadow_decision
@@ -258,7 +272,35 @@ def run_phase3_shadow(inp: Phase3Input) -> Phase3Output:
     if _adaptive_cycle_count % _ADAPTIVE_ANALYSIS_INTERVAL == 0:
         try:
             from core.phase3.adaptive_shadow_calibration import run_adaptive_shadow_analysis
-            run_adaptive_shadow_analysis(recent_trades=[])  # يستخدم بيانات الـ Truth Layer
+            from analytics.performance_repository import get_all_trades
+
+            recent_trades = []
+            for trade in get_all_trades():
+                if not trade.close_time:
+                    continue
+                try:
+                    confidence = float(trade.confidence)
+                    profit = float(trade.profit)
+                except (TypeError, ValueError):
+                    confidence = 0.0
+                    try:
+                        profit = float(trade.profit)
+                    except (TypeError, ValueError):
+                        continue
+                if not math.isfinite(profit):
+                    continue
+                sample = {
+                    "was_winner": profit > 0,
+                    "profit": profit,
+                    "session": trade.session,
+                    "strategy": trade.strategy,
+                }
+                if 0 < confidence <= 1:
+                    sample["confidence_pct"] = confidence * 100
+                elif 0 < confidence <= 100:
+                    sample["confidence_pct"] = confidence
+                recent_trades.append(sample)
+            run_adaptive_shadow_analysis(recent_trades=recent_trades)
             output.components_run.append("ADAPTIVE_SHADOW")
         except Exception as e:
             output.errors.append(f"ADAPTIVE_SHADOW: {e}")

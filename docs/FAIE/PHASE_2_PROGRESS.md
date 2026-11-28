@@ -29,7 +29,7 @@ fabricated signal presented as real market data.
   what the spec names as the actual validation step; treat the numbers in
   `PERSONALITY_PROFILES` as a reasonable starting point, not a tuned result.
 
-### 2. §5 Phase 3 — Shadow-Logging Call Site — 🟢/🟡 DONE, disabled by default
+### 2. §5 Phase 3 — Shadow-Logging Call Site — 🟢/🟡 DONE, enabled by default
 - **New file:** `brain/faie/shadow_logging.py` — `build_shadow_decision(ctx)` (pure) and
   `log_faie_shadow_decision(ctx, real_decision_summary=None, log_path=None)` (I/O, never raises,
   returns `False` on any failure instead).

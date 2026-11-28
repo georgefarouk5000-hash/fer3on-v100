@@ -3,9 +3,7 @@
 # =============================================================================
 # الفلسفة:
 #   نظام TP متدرج (TP1/TP2/TP3) بنسب مختلفة حسب طبيعة كل استراتيجية —
-#   ليس نسخة واحدة موحّدة. DAILY/SMC تستفيد من تدرج كامل (إطار بطيء، وقت
-#   كافٍ لتطور الحركة). SCALP مُختصر (هدفان فقط، RR منخفض بقصد). MICRO
-#   تبقى بهدف واحد (لا تغيير — التدرج لا يلائم سرعة M1).
+#   SMC وDAILY تستفيدان من تدرج كامل (وقت كافٍ لتطور الحركة).
 #
 #   عند تعارض MTF (CONFLICT من core/trend_confluence.py) — يتجاوز الجدول
 #   المعتاد ويستخدم هدفًا واحدًا سريعًا وحذِرًا (خروج كامل مبكر) بدل التدرج،
@@ -17,6 +15,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any, Dict, List
 
 from core.settings import (
@@ -73,14 +72,14 @@ def get_tp_ladder(strategy: str, mtf_mode: str = "ALIGNED") -> Dict[str, Any]:
 
     Parameters
     ----------
-    strategy : "MICRO" | "SCALP" | "SMC" | "DAILY"
+    strategy : "SMC" | "DAILY"
     mtf_mode : "ALIGNED" | "NEUTRAL" | "CONFLICT" (من core/trend_confluence.py)
 
     Returns
     -------
     dict:
         enabled       : bool
-        mode          : "LADDER" | "SINGLE_FAST_EXIT" | "SINGLE" (MICRO الأصلية)
+        mode          : "LADDER" | "SINGLE_FAST_EXIT" | "SINGLE"
         targets       : List[{"label": "TP1", "pct": float, "rr": float}]
         reason        : str
     """
@@ -144,6 +143,7 @@ def compute_tp_prices(
     strategy: str,
     mtf_mode: str = "ALIGNED",
     point: float = 0.01,
+    max_tp_distance: float | None = None,
 ) -> Dict[str, Any]:
     """
     يحوّل جدول الأهداف (نسب RR) إلى أسعار فعلية + أحجام إغلاق نسبية،
@@ -153,17 +153,84 @@ def compute_tp_prices(
     ----------
     entry_price : سعر الدخول
     sl_distance : مسافة الـ SL بالنقاط (points، لا بالسعر الخام)
+    max_tp_distance : final broker TP in raw price units, when available;
+        the last remaining ladder fraction is merged into that boundary.
     direction   : "BUY" | "SELL"
     """
+    try:
+        entry_price = float(entry_price)
+        sl_distance = float(sl_distance)
+        point = float(point)
+    except (TypeError, ValueError):
+        return {
+            "enabled": False,
+            "levels": [],
+            "mode": "INVALID",
+            "reason": "INVALID_INPUT",
+        }
+    if (
+        not math.isfinite(entry_price)
+        or not math.isfinite(sl_distance)
+        or not math.isfinite(point)
+        or sl_distance <= 0
+        or entry_price <= 0
+        or point <= 0
+    ):
+        return {
+            "enabled": False,
+            "levels": [],
+            "mode": "INVALID",
+            "reason": "INVALID_INPUT",
+        }
+
+    final_distance = 0.0
+    if max_tp_distance is not None:
+        try:
+            final_distance = float(max_tp_distance)
+        except (TypeError, ValueError):
+            final_distance = 0.0
+        if not math.isfinite(final_distance) or final_distance <= 0:
+            return {
+                "enabled": False,
+                "levels": [],
+                "mode": "INVALID",
+                "reason": "INVALID_FINAL_TP_DISTANCE",
+            }
+
     ladder = get_tp_ladder(strategy, mtf_mode=mtf_mode)
-    if not ladder["enabled"] or sl_distance <= 0 or entry_price <= 0:
+    if not ladder["enabled"]:
         return {"enabled": False, "levels": [], "mode": ladder.get("mode", "NONE"),
                 "reason": ladder.get("reason", "INVALID_INPUT")}
 
     direction = str(direction or "").upper()
+    if direction not in {"BUY", "SELL"}:
+        return {
+            "enabled": False,
+            "levels": [],
+            "mode": "INVALID",
+            "reason": "INVALID_DIRECTION",
+        }
     levels = []
+    targets = list(ladder["targets"])
 
-    for t in ladder["targets"]:
+    if final_distance > 0:
+        bounded_targets = []
+        for index, target in enumerate(targets):
+            configured_distance = sl_distance * float(target["rr"])
+            if configured_distance < final_distance - max(point, 1e-8):
+                bounded_targets.append(target)
+                continue
+            remaining_pct = sum(float(item["pct"]) for item in targets[index:])
+            if remaining_pct > 0:
+                bounded_targets.append({
+                    "label": "TP_FINAL",
+                    "pct": remaining_pct,
+                    "rr": final_distance / sl_distance,
+                })
+            break
+        targets = bounded_targets
+
+    for t in targets:
         tp_distance_price = sl_distance * float(t["rr"])
         if direction == "BUY":
             tp_price = round(entry_price + tp_distance_price, 5)

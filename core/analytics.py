@@ -7,9 +7,16 @@ from core.settings import ANALYTICS_DIR, BUILD_ID
 
 def analyze_trades():
     raw_trades = read_csv_records(HISTORY_FILE, HISTORY_COLUMNS)
-    trades = [
+    terminal_trades = [
         row for row in raw_trades
         if str(row.get("build_id", "") or "").strip() == str(BUILD_ID)
+        and str(row.get("result", "") or "").strip().upper()
+        in {"WIN", "LOSS", "BREAKEVEN"}
+    ]
+    trades = [
+        row for row in terminal_trades
+        if str(row.get("result", "") or "").strip().upper()
+        in {"WIN", "LOSS", "BREAKEVEN"}
     ]
     if not trades:
         return "📈 No trades recorded yet"

@@ -22,7 +22,14 @@ import json
 import os
 import time
 import threading
+from datetime import datetime, time as datetime_time, timezone
 from typing import Optional
+from zoneinfo import ZoneInfo
+
+
+_CAIRO_TIMEZONE = ZoneInfo("Africa/Cairo")
+_WEEKLY_POSITION_CLOSE_TIME = datetime_time(22, 0)
+_WEEKLY_MARKET_CLOSE_TIME = datetime_time(23, 0)
 
 
 try:
@@ -49,6 +56,29 @@ _STATE_PATH = os.path.join('data', 'memory', 'loss_pause_guard.json')
 _pause_guard_lock = threading.RLock()
 
 
+def is_weekly_market_close_blocked(now: Optional[datetime] = None) -> bool:
+    current_time = now or datetime.now(timezone.utc)
+    if current_time.tzinfo is None:
+        raise ValueError("now must be timezone-aware")
+    cairo_time = current_time.astimezone(_CAIRO_TIMEZONE)
+    return cairo_time.weekday() in (5, 6) or (
+        cairo_time.weekday() == 4
+        and cairo_time.time() >= _WEEKLY_POSITION_CLOSE_TIME
+    )
+
+
+def is_weekly_close_liquidation_window(now: Optional[datetime] = None) -> bool:
+    current_time = now or datetime.now(timezone.utc)
+    if current_time.tzinfo is None:
+        raise ValueError("now must be timezone-aware")
+    cairo_time = current_time.astimezone(_CAIRO_TIMEZONE)
+    return (
+        cairo_time.weekday() == 4
+        and _WEEKLY_POSITION_CLOSE_TIME <= cairo_time.time()
+        and cairo_time.time() < _WEEKLY_MARKET_CLOSE_TIME
+    )
+
+
 def _ensure_state_dir() -> None:
     try:
         os.makedirs(os.path.dirname(_STATE_PATH), exist_ok=True)
@@ -66,6 +96,7 @@ def _load_state() -> dict:
             'pause_active': False,
             'pause_start_timestamp': 0.0,
             'last_signal_signature': '',
+            'pause_signal_baseline_captured': False,
         }
     try:
         with open(_STATE_PATH, 'r', encoding='utf-8') as f:
@@ -80,6 +111,9 @@ def _load_state() -> dict:
             'pause_active': bool(data.get('pause_active', False)),
             'pause_start_timestamp': float(data.get('pause_start_timestamp', 0.0) or 0.0),
             'last_signal_signature': str(data.get('last_signal_signature', '') or ''),
+            'pause_signal_baseline_captured': bool(
+                data.get('pause_signal_baseline_captured', False)
+            ),
         }
     except Exception:
         return {
@@ -89,6 +123,7 @@ def _load_state() -> dict:
             'pause_active': False,
             'pause_start_timestamp': 0.0,
             'last_signal_signature': '',
+            'pause_signal_baseline_captured': False,
         }
 
 
@@ -219,6 +254,8 @@ def register_trade_result(trade_result: str, ticket: Optional[int] = None,
             if not state.get('pause_active'):
                 state['pause_active'] = True
                 state['pause_start_timestamp'] = float(time.time())
+                state['last_signal_signature'] = ''
+                state['pause_signal_baseline_captured'] = False
                 print(
                     f'🛑 LOSS_PAUSE_GUARD ACTIVATED | {state["consecutive_losses"]} consecutive losses.\n'
                     f'    ⏸ Will resume ONLY after a fresh CHoCH or BOS appears.\n'
@@ -235,6 +272,7 @@ def register_trade_result(trade_result: str, ticket: Optional[int] = None,
         state['pause_active'] = False
         state['pause_start_timestamp'] = 0.0
         state['last_signal_signature'] = ''
+        state['pause_signal_baseline_captured'] = False
     # BREAKEVEN و OPEN لا تغيّر العدّاد
 
     _save_state(state)
@@ -251,8 +289,7 @@ def evaluate_loss_pause(snapshot_or_symbol, market_regime: Optional[str] = None)
     فحص ما إذا كان التداول مسموحاً الآن.
 
     HIGH FIX #8: Protected by _pause_guard_lock to prevent race conditions
-    when multiple strategies (SMC, SCALP, SWING, MICRO) call evaluate_loss_pause()
-    in parallel and both try to activate/update pause state.
+    when concurrent evaluations activate/update pause state.
 
     Returns:
       {
@@ -302,6 +339,8 @@ def _evaluate_loss_pause_impl(snapshot_or_symbol, market_regime: Optional[str] =
     if not pause_active:
         state['pause_active'] = True
         state['pause_start_timestamp'] = float(time.time())
+        state['last_signal_signature'] = ''
+        state['pause_signal_baseline_captured'] = False
         _save_state(state)
         pause_active = True
         print(
@@ -313,20 +352,36 @@ def _evaluate_loss_pause_impl(snapshot_or_symbol, market_regime: Optional[str] =
     market_info = _fetch_choch_bos(snapshot_or_symbol)
     current_signature = str(market_info.get('signature', ''))
     last_signature = str(state.get('last_signal_signature', ''))
+    cooldown_left = max(
+        0,
+        int(
+            LOSS_PAUSE_COOLDOWN_SEC
+            - (time.time() - float(state.get('pause_start_timestamp', 0) or 0))
+        ),
+    ) if LOSS_PAUSE_COOLDOWN_SEC > 0 else 0
 
     fresh_signal_detected = False
     has_bullish = 'BULLISH' in market_info.get('choch', '') or 'UP' in market_info.get('bos', '')
     has_bearish = 'BEARISH' in market_info.get('choch', '') or 'DOWN' in market_info.get('bos', '')
 
     if LOSS_PAUSE_REQUIRE_FRESH:
-        # توقيع الإشارة تغيّر عن آخر توقيع مخزّن → إشارة جديدة ظهرت
-        if current_signature and current_signature != last_signature and (has_bullish or has_bearish):
+        if not state.get('pause_signal_baseline_captured', False):
+            state['last_signal_signature'] = current_signature
+            state['pause_signal_baseline_captured'] = True
+            last_signature = current_signature
+            _save_state(state)
+        if (
+            cooldown_left == 0
+            and current_signature
+            and current_signature != last_signature
+            and (has_bullish or has_bearish)
+        ):
             fresh_signal_detected = True
     else:
         # فقط وجود أي CHoCH/BOS كافٍ
         fresh_signal_detected = has_bullish or has_bearish
 
-    if fresh_signal_detected:
+    if fresh_signal_detected and cooldown_left == 0:
         # إشارة جديدة ظهرت → نسمح بالتداول ونصفر الحالة
         print(
             f'✅ LOSS_PAUSE_GUARD LIFTED | fresh signal detected: '
@@ -337,6 +392,7 @@ def _evaluate_loss_pause_impl(snapshot_or_symbol, market_regime: Optional[str] =
         state['pause_active'] = False
         state['pause_start_timestamp'] = 0.0
         state['last_signal_signature'] = current_signature
+        state['pause_signal_baseline_captured'] = False
         _save_state(state)
         return {
             'trading_allowed': True,
@@ -348,12 +404,6 @@ def _evaluate_loss_pause_impl(snapshot_or_symbol, market_regime: Optional[str] =
         }
 
     # (5) لا إشارة جديدة حتى الآن → الإيقاف مستمر
-    cooldown_left = 0
-    if LOSS_PAUSE_COOLDOWN_SEC > 0:
-        cooldown_left = max(
-            0,
-            int(LOSS_PAUSE_COOLDOWN_SEC - (time.time() - float(state.get('pause_start_timestamp', 0) or 0))),
-        )
     reason = (
         f'AWAITING_FRESH_CHOCH_OR_BOS | '
         f'consecutive_losses={consecutive} choch={market_info.get("choch")} '
@@ -382,6 +432,7 @@ def force_reset() -> dict:
         'pause_active': False,
         'pause_start_timestamp': 0.0,
         'last_signal_signature': '',
+        'pause_signal_baseline_captured': False,
     }
     _save_state(state)
     print('🧹 LOSS_PAUSE_GUARD | manual reset done.')

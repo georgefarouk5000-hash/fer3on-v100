@@ -11,7 +11,7 @@
 #   - "Phase 2 is a read-only analytics sidecar... zero runtime influence."
 #   - PHASE2_RUNTIME_INFLUENCE = False   # NEVER flip to True
 #   - كل RegimeEdge يحمل advisory_only=True, not_applied_live=True بالتصميم.
-#   - main.py و core/strategy_runners.py (اللذان يحسبان اللوت الفعلي عبر
+#   - main.py (الذي يحسب اللوت الفعلي عبر
 #     core/adaptive_lot_engine.py) مُدرَجان صراحة تحت
 #     "Files NEVER to touch in Phase 2".
 #

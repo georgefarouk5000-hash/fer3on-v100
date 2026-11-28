@@ -3,7 +3,7 @@
 # =============================================================================
 # الفلسفة (مأخوذة حرفياً من Master Context):
 #   - لا حذف للأركان: كل محرك V6/V7 يبقى موجوداً كـ Evidence Producer
-#   - سلطة قرار واحدة: unified_decide() هو الحَكَم النهائي الوحيد
+#   - سلطة قرار واحدة: المحرك الموحد هو الحَكَم النهائي الوحيد
 #   - 4 قرارات فقط: HARD_BLOCK / PASS_FULL / PASS_REDUCED / PASS_MICRO
 #   - WAIT نادرٌ جداً (market_closed / micro_timing_window فقط)
 #   - الرفض الكامل نادر: Crisis حقيقية، Hard caps، Market unsafe، No signal
@@ -13,21 +13,16 @@
 #   1) EvidenceCollector  — يجمع نتائج جميع المحركات بدون اعتراضها
 #   2) LegacyTranslator   — يحوّل قرارات legacy (Final Brain reject, ML reject…)
 #                            إلى penalties بدل continues
-#   3) UnifiedAuthority   — يستدعي unified_decide() كقرار وحيد ويرجع النتيجة
+#   3) UnifiedAuthority   — يمرر السياق إلى واجهة القرار الموحدة ويرجع النتيجة
 # =============================================================================
 
 from dataclasses import dataclass, field
 from typing import Any, Dict, Optional, List
 
-from core.unified_decision import (
-    DecisionContext,
-    DecisionResult,
-    unified_decide,
-    format_decision_log,
-)
+from core.unified_decision import DecisionResult
+from core.fer3on_decision_authority import decide_trade
 from core.unified_bridge import build_decision_context, decide_and_log
 from core.settings import (
-    UNIFIED_DECISION_PRIMARY,
     AI_V1_RISK_MULT_FULL,
     AI_V1_RISK_MULT_PREMIUM,
     AI_V1_RISK_MULT_REDUCED,
@@ -181,8 +176,8 @@ def ai_v1_decide(
 ) -> DecisionResult:
     """نقطة الدخول الوحيدة لاتخاذ القرار في FER3ON AI V1.
 
-    تجمع كل evidence من المحركات (legacy + new) ثم تستدعي unified_decide()
-    مرة واحدة لإخراج verdict نهائي من 4 احتمالات فقط.
+    تجمع كل evidence من المحركات (legacy + new) ثم تمرر السياق مرة واحدة
+    إلى واجهة السلطة الموحدة لإخراج verdict نهائي من 4 احتمالات فقط.
     """
 
     # 1) لو evidence فيه catastrophic flag → block مباشر بدون composite حساب
@@ -240,8 +235,8 @@ def ai_v1_decide(
     )
     ctx.legacy_score_adjustment = net_legacy
 
-    # 3) القرار الموحد — single authority, immutable result
-    result = unified_decide(ctx)
+    # Route every authority facade through the same canonical decision entrypoint.
+    result = decide_trade(ctx)
 
     if net_legacy != 0 and result.decision != "HARD_BLOCK":
         result.debug["legacy_penalties"] = dict(evidence.legacy_penalties)

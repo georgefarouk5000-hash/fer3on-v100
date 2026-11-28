@@ -8,7 +8,6 @@ from datetime import datetime, timezone
 from core.unified_decision import (
     DecisionContext,
     DecisionResult,
-    unified_decide,
     format_decision_log,
 )
 from core.adaptive_learning import (
@@ -134,7 +133,10 @@ def build_decision_context(
 
 
 def decide_and_log(ctx: DecisionContext) -> DecisionResult:
-    result = unified_decide(ctx)
+    # Import locally to keep the authority facade's bridge dependency acyclic.
+    from core.fer3on_decision_authority import decide_trade
+
+    result = decide_trade(ctx)
     print(format_decision_log(result))
     return result
 

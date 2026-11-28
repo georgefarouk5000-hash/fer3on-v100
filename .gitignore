@@ -39,3 +39,21 @@ config.env
 
 # Local Shadow runtime output
 logs/
+
+# Runtime data is account-specific or generated. Keep only the shared
+# strategy knowledge files under data/knowledge in source control.
+data/analytics/
+data/backtests/
+data/backups/
+data/dashboards/
+data/faie/
+data/feeds/
+data/history/
+data/logs/
+data/market_data/
+data/memory/
+data/models/
+data/truth_layer/
+data/*.csv
+data/*.json
+data/*.jsonl

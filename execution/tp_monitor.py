@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from core.mt5_compat import mt5, MT5_AVAILABLE
+from core.trading_execution import trading_execution_status
+from core.trade_identity import strategy_from_magic
 from execution.multi_tp import (
     compute_tp_prices,
     get_registered_ladder,
@@ -30,6 +32,10 @@ def process_tp_ladders(symbol: str) -> None:
     """
     if not MT5_AVAILABLE or mt5 is None:
         return
+    allowed, reason = trading_execution_status()
+    if not allowed:
+        print(f"🛑 TP_MONITOR_ORDER_BLOCKED | {reason}")
+        return
 
     try:
         tick = mt5.symbol_info_tick(symbol)
@@ -50,12 +56,17 @@ def process_tp_ladders(symbol: str) -> None:
                 entry_price = float(getattr(pos, 'price_open', 0.0) or 0.0)
                 sl_price = float(getattr(pos, 'sl', 0.0) or 0.0)
                 sl_distance = abs(entry_price - sl_price)
-                strategy = str(getattr(pos, 'comment', '') or 'SMC').upper()
+                strategy = strategy_from_magic(
+                    getattr(pos, 'magic', None),
+                    default='SMC',
+                )
+                tp_price = float(getattr(pos, 'tp', 0.0) or 0.0)
                 restored = compute_tp_prices(
                     entry_price=entry_price,
                     sl_distance=sl_distance,
                     direction=pos_type,
                     strategy=strategy,
+                    max_tp_distance=abs(entry_price - tp_price) if tp_price > 0 else None,
                 )
                 if restored.get('enabled'):
                     register_tp_ladder(ticket, {
@@ -104,6 +115,11 @@ def process_tp_ladders(symbol: str) -> None:
                     'deviation': 20,
                     'magic': int(getattr(pos, 'magic', 0) or 0),
                 }
+
+                allowed, reason = trading_execution_status()
+                if not allowed:
+                    print(f"🛑 TP_MONITOR_ORDER_BLOCKED | {reason}")
+                    return
 
                 try:
                     res = mt5.order_send(req)

@@ -1,7 +1,7 @@
 # =============================================================================
-# FER3ON PHASE 2 — UNIFIED AUTHORITY FOR ALL STRATEGIES
+# FER3ON PHASE 2 — UNIFIED AUTHORITY FOR ACTIVE STRATEGIES
 # =============================================================================
-# Purpose: Single decision authority for all 4 strategies (SMC, SCALP, MICRO, DAILY)
+# Purpose: Single decision authority for SMC and DAILY
 # Integration: Extends fer3on_decision_authority.py with strategy-aware context building
 # Prerequisites: Phase 1E SignalSnapshot bridge (UnifiedStrategyBridge)
 # =============================================================================
@@ -23,11 +23,11 @@ from core.unified_decision import DecisionResult
 
 class UnifiedStrategyAuthority:
     """
-    Single authority for deciding trade approval across all 4 strategies.
+    Single authority for deciding trade approval across active strategies.
     
     Handles:
     - Strategy-aware decision context building
-    - Unified decide_trade calls for SMC, SCALP, MICRO, DAILY
+    - Unified decide_trade calls for SMC and DAILY
     - Backward compatibility with existing SMC decision path
     - Comprehensive logging and traceability
     
@@ -36,12 +36,6 @@ class UnifiedStrategyAuthority:
         
         # For SMC
         result = authority.decide_for_strategy('SMC', smc_snapshot_dict)
-        
-        # For SCALP
-        result = authority.decide_for_strategy('SCALP', scalp_result_dict)
-        
-        # For MICRO
-        result = authority.decide_for_strategy('MICRO', micro_result_dict)
         
         # For DAILY
         result = authority.decide_for_strategy('DAILY', daily_result_dict)
@@ -68,7 +62,7 @@ class UnifiedStrategyAuthority:
         
         Args:
             snapshot: Strategy result dict (from run_smc_cycle, run_scalp_cycle, etc.)
-            strategy: Strategy name (SMC, SCALP, MICRO, DAILY)
+            strategy: Active strategy name (SMC or DAILY)
         
         Returns:
             Normalized dict with all required fields for DecisionContext
@@ -241,7 +235,7 @@ class UnifiedStrategyAuthority:
         Make a unified decision for a specific strategy.
         
         Args:
-            strategy: Strategy name (SMC, SCALP, MICRO, DAILY)
+            strategy: Active strategy name (SMC or DAILY)
             snapshot: Strategy result dict
             risk_limits_hit: Whether risk limits are exceeded
             cooldown_active: Whether strategy cooldown is active
@@ -254,6 +248,8 @@ class UnifiedStrategyAuthority:
             Returns None on error (non-fatal, original dict snapshot still valid)
         """
         try:
+            if str(strategy or '').upper() not in {'SMC', 'DAILY'}:
+                raise ValueError(f'Unsupported strategy: {strategy}')
             self.last_strategy = strategy
             self.last_error = None
 
@@ -393,46 +389,6 @@ def decide_smc(
     """Backward-compatible alias for the unified SMC decision path."""
     return _run_unified_decision(
         'SMC',
-        snapshot,
-        risk_limits_hit=risk_limits_hit,
-        cooldown_active=cooldown_active,
-        daily_loss_capped=daily_loss_capped,
-        hour=hour,
-        minute=minute,
-    )
-
-
-def decide_scalp(
-    snapshot: Dict[str, Any],
-    risk_limits_hit: bool = False,
-    cooldown_active: bool = False,
-    daily_loss_capped: bool = False,
-    hour: Optional[int] = None,
-    minute: Optional[int] = None,
-) -> Optional[DecisionResult]:
-    """Backward-compatible alias for the unified SCALP decision path."""
-    return _run_unified_decision(
-        'SCALP',
-        snapshot,
-        risk_limits_hit=risk_limits_hit,
-        cooldown_active=cooldown_active,
-        daily_loss_capped=daily_loss_capped,
-        hour=hour,
-        minute=minute,
-    )
-
-
-def decide_micro(
-    snapshot: Dict[str, Any],
-    risk_limits_hit: bool = False,
-    cooldown_active: bool = False,
-    daily_loss_capped: bool = False,
-    hour: Optional[int] = None,
-    minute: Optional[int] = None,
-) -> Optional[DecisionResult]:
-    """Backward-compatible alias for the unified MICRO decision path."""
-    return _run_unified_decision(
-        'MICRO',
         snapshot,
         risk_limits_hit=risk_limits_hit,
         cooldown_active=cooldown_active,

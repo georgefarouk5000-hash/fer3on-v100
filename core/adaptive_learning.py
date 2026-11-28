@@ -283,8 +283,8 @@ def best_strategy_for_context(session: str, regime: str) -> Optional[str]:
     for r in recent:
         if r.get("session") != session and session != "ANY":
             continue
-        strat = r.get("strategy")
-        if not strat:
+        strat = str(r.get("strategy") or "").upper()
+        if strat not in {"SMC", "DAILY"}:
             continue
         counts[strat] += 1
         # expectancy contribution

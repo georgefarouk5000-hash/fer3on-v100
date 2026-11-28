@@ -40,6 +40,10 @@ class RiskContract:
         self.risk_per_trade_pct = _s.RISK_PER_TRADE_PERCENT
         self.min_effective_risk_pct = _s.MIN_EFFECTIVE_RISK_PERCENT
         self.max_risk_per_day_pct = _s.MAX_RISK_PER_DAY_PERCENT
+        self.max_daily_loss_usd = _s.MAX_DAILY_LOSS_USD
+        self.max_daily_loss_pct = _s.MAX_DAILY_LOSS_PERCENT
+        self.max_trade_risk_pct = _s.MAX_TRADE_RISK_PERCENT
+        self.max_total_open_risk_pct = _s.MAX_TOTAL_OPEN_RISK_PERCENT
         
         # =========== Stop Loss Limits (Critical) ===========
         self.max_sl_distance_dollars = _s.MAX_SL_DISTANCE_DOLLARS
@@ -49,17 +53,13 @@ class RiskContract:
         # =========== Kill-Switch Limits ===========
         # Daily loss limits (per strategy)
         self.daily_loss_limits = {
-            "SMC":   _s.KILL_SWITCH_DAILY_LOSS_LIMITS.get("SMC", 50.0),
-            "MICRO": _s.KILL_SWITCH_DAILY_LOSS_LIMITS.get("MICRO", 30.0),
-            "SCALP": _s.KILL_SWITCH_DAILY_LOSS_LIMITS.get("SCALP", 40.0),
+            "SMC": _s.KILL_SWITCH_DAILY_LOSS_LIMITS.get("SMC", 50.0),
             "DAILY": _s.KILL_SWITCH_DAILY_LOSS_LIMITS.get("DAILY", 80.0),
         }
         
         # Weekly loss limits (per strategy)
         self.weekly_loss_limits = {
-            "SMC":   _s.KILL_SWITCH_WEEKLY_LOSS_LIMITS.get("SMC", 120.0),
-            "MICRO": _s.KILL_SWITCH_WEEKLY_LOSS_LIMITS.get("MICRO", 80.0),
-            "SCALP": _s.KILL_SWITCH_WEEKLY_LOSS_LIMITS.get("SCALP", 100.0),
+            "SMC": _s.KILL_SWITCH_WEEKLY_LOSS_LIMITS.get("SMC", 120.0),
             "DAILY": _s.KILL_SWITCH_WEEKLY_LOSS_LIMITS.get("DAILY", 200.0),
         }
         
@@ -79,9 +79,6 @@ class RiskContract:
         
         # =========== Quality Gates ===========
         self.quality_score_trust_enabled = _s.QUALITY_SCORE_TRUST_ENABLED
-        self.london_volatile_block_enabled = _s.LONDON_VOLATILE_BLOCK_ENABLED
-        self.london_volatile_start = _s.LONDON_VOLATILE_START
-        self.london_volatile_end = _s.LONDON_VOLATILE_END
         
         # =========== Broker/Order Configuration ===========
         self.broker_stop_level_fallback = _s.BROKER_STOP_LEVEL_FALLBACK
@@ -98,9 +95,10 @@ class RiskContract:
             (self.max_sl_distance_dollars > 0, "max_sl_distance_dollars must be > 0"),
             (self.risk_per_trade_pct > 0, "risk_per_trade_pct must be > 0"),
             (self.max_risk_per_day_pct > 0, "max_risk_per_day_pct must be > 0"),
+            (self.max_daily_loss_usd > 0, "max_daily_loss_usd must be > 0"),
             (self.max_open_trades > 0, "max_open_trades must be > 0"),
-            (len(self.daily_loss_limits) == 4, "daily_loss_limits must have all 4 strategies"),
-            (len(self.weekly_loss_limits) == 4, "weekly_loss_limits must have all 4 strategies"),
+            (len(self.daily_loss_limits) == 2, "daily_loss_limits must cover active strategies"),
+            (len(self.weekly_loss_limits) == 2, "weekly_loss_limits must cover active strategies"),
             (len(self.allowed_exec_grades) > 0, "allowed_exec_grades must not be empty"),
         ]
         
@@ -110,9 +108,12 @@ class RiskContract:
         
         return True, "Contract valid"
     
-    def get_daily_loss_limit(self, strategy: str) -> float:
-        """Return daily loss limit for strategy, with fallback."""
-        return self.daily_loss_limits.get(strategy.upper(), 50.0)
+    def get_daily_loss_limit(self, strategy: str, balance: Optional[float] = None) -> float:
+        """Return the live balance-based daily limit when a balance is supplied."""
+        if balance is not None:
+            from core.risk_limits import daily_loss_limit_usd
+            return daily_loss_limit_usd(balance)
+        return self.daily_loss_limits.get(strategy.upper(), self.max_daily_loss_usd)
     
     def get_weekly_loss_limit(self, strategy: str) -> float:
         """Return weekly loss limit for strategy, with fallback."""

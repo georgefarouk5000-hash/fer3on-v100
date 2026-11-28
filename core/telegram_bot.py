@@ -1,4 +1,5 @@
 import os
+import time
 import requests
 
 try:
@@ -16,10 +17,56 @@ load_dotenv("config.env")
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", os.getenv("TELEGRAM_TOKEN", "")).strip()
 CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
 BASE_URL = f"https://api.telegram.org/bot{TOKEN}" if TOKEN else ""
+_HEALTH_CACHE_SECONDS = 300
+_health_cache = None
+_health_checked_at = 0.0
 
 
 def _telegram_ready():
     return bool(TOKEN and CHAT_ID and BASE_URL)
+
+
+def check_telegram_health():
+    """Return a cached Telegram API health result; probe at most every five minutes."""
+    global _health_cache, _health_checked_at
+    now = time.monotonic()
+    if _health_cache is not None and now - _health_checked_at < _HEALTH_CACHE_SECONDS:
+        return dict(_health_cache)
+
+    if not TOKEN or not BASE_URL:
+        result = {
+            "available": False,
+            "latency_ms": None,
+            "status": "NOT_CONFIGURED",
+        }
+    else:
+        started = time.monotonic()
+        try:
+            response = requests.get(f"{BASE_URL}/getMe", timeout=3)
+            response.raise_for_status()
+            payload = response.json()
+            bot_info = payload.get("result") if isinstance(payload, dict) else None
+            available = (
+                isinstance(payload, dict)
+                and payload.get("ok") is True
+                and isinstance(bot_info, dict)
+                and bot_info.get("is_bot") is True
+            )
+            result = {
+                "available": available,
+                "latency_ms": (time.monotonic() - started) * 1000,
+                "status": "HEALTHY" if available else "INVALID_RESPONSE",
+            }
+        except (requests.RequestException, ValueError):
+            result = {
+                "available": False,
+                "latency_ms": (time.monotonic() - started) * 1000,
+                "status": "REQUEST_FAILED",
+            }
+
+    _health_cache = result
+    _health_checked_at = time.monotonic()
+    return dict(result)
 
 
 # =========================================

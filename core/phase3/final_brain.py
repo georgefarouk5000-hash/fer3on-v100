@@ -150,12 +150,13 @@ def _log_shadow_decision(inp: FinalBrainInput, decision: FinalBrainDecision) -> 
     _ensure_dirs()
     record = {
         "ts": datetime.now(timezone.utc).isoformat(),
+        "candidate_id": (inp.extra or {}).get("candidate_id"),
         "input": asdict(inp),
         "decision": asdict(decision),
     }
     try:
-        with open(_SHADOW_LOG_FILE, "a", encoding="utf-8") as f:
-            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+        from core.trade_event_ledger import append_candidate_record
+        append_candidate_record(_SHADOW_LOG_FILE, record)
     except Exception as e:
         print(f"[FINAL_BRAIN] Log error: {e}")
 

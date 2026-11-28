@@ -1,17 +1,22 @@
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from core.settings import (
+    ATR_SL_DAILY,
+    ATR_SL_MULT,
+    ATR_SL_SMC,
+    ATR_TP_DAILY,
+    ATR_TP_MULT,
+    ATR_TP_SMC,
     MIN_SL_DISTANCE,
     MULTI_TP_ENABLED,
     MULTI_TP_PROFILE,
     MULTI_TP_STRATEGY_ENABLED,
-    MAX_SL_DISTANCE_DOLLARS,
-    MICRO_SL_ATR_MULT,
-    MICRO_TP_ATR_MULT,
-    SCALP_SL_ATR_MULT,
-    SCALP_TP_ATR_MULT,
+    SLTP_MODE,
+    SLTP_MODE_FIXED_ATR,
+    get_tp_cap_multiplier,
+    get_tp_sl_multiplier,
 )
 
 
@@ -31,15 +36,111 @@ def _normalize(value: float, minimum: float, maximum: float) -> float:
     return max(minimum, min(maximum, float(value)))
 
 
+def _structure_levels(context: Dict[str, Any], key: str) -> List[float]:
+    sequence_key = "swing_lows" if key == "swing_low" else "swing_highs"
+    levels: List[float] = []
+    sequence = context.get(sequence_key) or []
+    if isinstance(sequence, (list, tuple)):
+        for item in sequence:
+            value = item.get("price") if isinstance(item, dict) else item
+            if value is None:
+                continue
+            try:
+                level = float(value)
+            except (TypeError, ValueError):
+                continue
+            if level > 0:
+                levels.append(level)
+
+    for name in (f"last_{key}", key):
+        try:
+            level = float(context.get(name) or 0.0)
+        except (TypeError, ValueError):
+            continue
+        if level > 0:
+            levels.append(level)
+    return list(dict.fromkeys(levels))
+
+
+def _structure_anchor(context: Dict[str, Any], key: str, price: float) -> Dict[str, Any]:
+    sequence_key = "swing_lows" if key == "swing_low" else "swing_highs"
+    for item in context.get(sequence_key) or []:
+        if not isinstance(item, dict):
+            continue
+        raw_price = item.get("price")
+        if raw_price is None:
+            continue
+        try:
+            if abs(float(raw_price) - price) <= 1e-8:
+                return {
+                    "price": price,
+                    "index": item.get("index"),
+                    "label": item.get("label"),
+                    "kind": item.get("kind"),
+                }
+        except (TypeError, ValueError):
+            continue
+    return {"price": price, "index": None, "label": None, "kind": None}
+
+
+def _latest_eligible_swing(
+    context: Dict[str, Any],
+    key: str,
+    entry: float,
+    signal: str,
+) -> tuple[Optional[float], Dict[str, Any]]:
+    sequence_key = "swing_lows" if key == "swing_low" else "swing_highs"
+    sequence = context.get(sequence_key) or []
+    eligible = []
+    for order, item in enumerate(sequence):
+        raw_price = item.get("price") if isinstance(item, dict) else item
+        try:
+            price = float(raw_price)
+        except (TypeError, ValueError):
+            continue
+        if price <= 0 or (price >= entry if signal == "BUY" else price <= entry):
+            continue
+        try:
+            index = int(item.get("index")) if isinstance(item, dict) else order
+        except (TypeError, ValueError):
+            index = order
+        eligible.append((index, order, price, item if isinstance(item, dict) else {}))
+
+    named_key = f"last_{key}"
+    try:
+        named_price = float(context.get(named_key) or 0.0)
+    except (TypeError, ValueError):
+        named_price = 0.0
+    named_is_valid = named_price > 0 and (
+        named_price < entry if signal == "BUY" else named_price > entry
+    )
+    if named_is_valid:
+        for _, _, price, item in eligible:
+            if abs(price - named_price) <= 1e-8:
+                return price, {
+                    "price": price,
+                    "index": item.get("index"),
+                    "label": item.get("label"),
+                    "kind": item.get("kind"),
+                }
+        return named_price, _structure_anchor(context, key, named_price)
+
+    if not eligible:
+        return None, {}
+    _, _, price, item = max(eligible, key=lambda candidate: (candidate[0], candidate[1]))
+    return price, {
+        "price": price,
+        "index": item.get("index"),
+        "label": item.get("label"),
+        "kind": item.get("kind"),
+    }
+
+
 def _strategy_factor(strategy: Optional[str]) -> float:
     key = str(strategy or "").upper()
     if key in {"SMC"}:
         return 1.05
-    if key in {"SCALP"}:
-        return 0.95
-    if key in {"MICRO"}:
-        return 0.90
-    if key in {"SWING", "DAILY"}:
+    if key == "DAILY":
         return 1.15
     return 1.0
 
@@ -128,14 +229,18 @@ def calculate_adaptive_sl_tp(
     signal: Optional[str] = None,
     structure_context: Optional[Dict[str, Any]] = None,
     structure_analysis: Optional[Dict[str, Any]] = None,
+    stop_structure_analysis: Optional[Dict[str, Any]] = None,
+    structure_atr: Optional[float] = None,
+    stop_timeframe: Optional[str] = None,
+    require_structural_stop: bool = False,
     final_brain: Optional[Any] = None,
     strategy_dna: Optional[Any] = None,
     exposure_modifier: float = 1.0,
 ) -> Dict[str, Any]:
-    """Return adaptive SL/TP values using ATR as the primary driver.
+    """Return structure-anchored SL/TP with an ATR buffer and fallback.
 
-    The engine is intentionally driven by live market context instead of fixed
-    hardcoded values. Safety bounds are only applied at the very end.
+    Confirmed pivots are used when valid; otherwise the ATR-based stop and RR
+    target remain available. Policy and broker constraints are fail-closed.
     """
 
     atr_value = max(0.0, float(atr or 0.0))
@@ -147,6 +252,8 @@ def calculate_adaptive_sl_tp(
             "stop_distance": 0.0,
             "dynamic_rr": 0.0,
             "reason": "ATR_INVALID",
+            "stop_valid": False,
+            "stop_reason": "ATR_INVALID",
         }
 
     confidence_ratio = _to_ratio(confidence, 0.5)
@@ -185,7 +292,7 @@ def calculate_adaptive_sl_tp(
 
     # [FER3ON-FIX-2026-08-19] TIGHTER SL - real data proved avg_loss > avg_win.
     # Base 6.0 -> 4.5, secondary coefficients reduced. Range 6.0-11.3 -> 4.5-8.5 (~25% tighter).
-    sl_multiplier = (
+    adaptive_sl_multiplier = (
         4.5
         + (quality_ratio * 1.2)
         + (confidence_ratio * 0.8)
@@ -194,17 +301,28 @@ def calculate_adaptive_sl_tp(
         + (volatility_ratio * 0.6)
         + (0.25 if str(market_regime or "").upper() in {"VOLATILE", "CRISIS"} else 0.0)
         + (0.15 if str(market_regime or "").upper() == "TRENDING" else 0.0)
-        + (0.20 if str(strategy or "").upper() in {"SWING", "DAILY"} else 0.0)
+        + (0.20 if str(strategy or "").upper() == "DAILY" else 0.0)
         + (0.15 if str(execution_grade or "").upper() in {"A", "A+", "ELITE"} else 0.0)
         + (lot_scale * 0.30)
         + (brain_ratio * 0.25)
         + (dna_ratio * 0.20)
     )
 
+    fixed_atr_profiles = {
+        "SMC": (float(ATR_SL_SMC), float(ATR_TP_SMC)),
+        "DAILY": (float(ATR_SL_DAILY), float(ATR_TP_DAILY)),
+    }
+    fixed_sl_multiplier, fixed_tp_multiplier = fixed_atr_profiles.get(
+        str(strategy or "").upper(),
+        (float(ATR_SL_MULT), float(ATR_TP_MULT)),
+    )
+    is_fixed_atr = SLTP_MODE == SLTP_MODE_FIXED_ATR
+    sl_multiplier = fixed_sl_multiplier if is_fixed_atr else adaptive_sl_multiplier
     sl_distance = atr_value * sl_multiplier
 
     safety_floor = float(min_sl or 0.0)
-    if safety_floor <= 0:
+    structural_stop_required = bool(require_structural_stop)
+    if safety_floor <= 0 and not structural_stop_required:
         # Standalone callers still receive the canonical broker-distance
         # floor; the old 100-dollar fallback flattened every ATR result.
         safety_floor = float(MIN_SL_DISTANCE) * 0.01
@@ -220,39 +338,45 @@ def calculate_adaptive_sl_tp(
     )
     # A missing min_sl means a legacy standalone calculation. Keep its
     # historical fallback behaviour; production callers pass min_sl.
-    policy_max_sl = sl_policy["effective_cap"] if min_sl else float(max_sl)
-    max_sl_value = min(float(max_sl), policy_max_sl)
-    max_sl_value = max(max_sl_value, safety_floor)
+    policy_max_sl = (
+        sl_policy["effective_cap"]
+        if min_sl or structural_stop_required
+        else float(max_sl)
+    )
+    configured_sl_cap = (
+        float("inf")
+        if structural_stop_required
+        else min(float(max_sl), policy_max_sl)
+    )
+    max_sl_value = configured_sl_cap
 
     structure_candidates: Dict[str, float] = {}
-    base_context = structure_context or {}
+    target_context = structure_context or {}
     if structure_analysis:
-        base_context = {**base_context, **structure_analysis}
-    if base_context:
-        entry = float(entry_price or 0.0)
-        signal_dir = str(signal or "").upper()
-        if entry > 0:
-            if "swing_high" in base_context and signal_dir == "SELL":
-                swing_distance = abs(entry - float(base_context.get("swing_high", 0) or 0))
-                structure_candidates["swing"] = swing_distance
-            if "swing_low" in base_context and signal_dir == "BUY":
-                swing_distance = abs(entry - float(base_context.get("swing_low", 0) or 0))
-                structure_candidates["swing"] = swing_distance
-            if "order_block" in base_context:
-                structure_candidates["order_block"] = abs(entry - float(base_context.get("order_block", 0) or 0))
-            if "fair_value_gap" in base_context:
-                structure_candidates["fair_value_gap"] = abs(entry - float(base_context.get("fair_value_gap", 0) or 0))
-            if "liquidity_zone" in base_context:
-                structure_candidates["liquidity"] = abs(entry - float(base_context.get("liquidity_zone", 0) or 0))
-            broker_minimum = float(base_context.get("broker_minimum", broker_stop_level or 0) or 0)
-            if broker_minimum > 0:
-                structure_candidates["broker_min"] = broker_minimum
+        target_context = {**target_context, **structure_analysis}
+    stop_context = structure_context or {}
+    stop_analysis = (
+        stop_structure_analysis
+        if stop_structure_analysis is not None
+        else structure_analysis
+    )
+    if stop_analysis:
+        stop_context = {**stop_context, **stop_analysis}
+    signal_dir = str(signal or "").upper()
+    entry = float(entry_price or 0.0)
+    selected_swing = None
+    target_price = None
+    target_source = "rr_fallback"
+    stop_valid = True
+    stop_reason = None
+    selected_anchor: Dict[str, Any] = {}
+    stop_selection_reason = "ATR_FALLBACK"
 
-    structure_base_distance = max([sl_distance, *[value for value in structure_candidates.values() if value > 0]], default=sl_distance)
-    selected_source = "atr"
+    selected_source = "fixed_atr" if is_fixed_atr else "atr"
     selected_distance = sl_distance
+    structure_atr_value = max(0.0, float(structure_atr or atr_value))
     buffer_distance = _structure_atr_buffer(
-        atr_value=atr_value,
+        atr_value=structure_atr_value,
         volatility_ratio=volatility_ratio,
         spread_pct=spread_ratio,
         session_scale=session_scale,
@@ -260,23 +384,157 @@ def calculate_adaptive_sl_tp(
         regime_scale=regime_scale,
         structure_ratio=structure_ratio,
     )
+    if structural_stop_required:
+        buffer_distance = max(structure_atr_value * 0.10, 0.01)
+        safety_floor = max(
+            0.0,
+            float(broker_stop_level or 0.0),
+            float(broker_stop_fallback or 0.0),
+        )
 
-    if structure_candidates:
-        best_candidate = max(structure_candidates.items(), key=lambda item: item[1])
-        structure_strength_ratio = _to_ratio(structure_strength, 0.5)
-        if best_candidate[1] > 0:
-            if str(strategy or "").upper() in {"SWING", "DAILY"} and structure_strength_ratio >= 0.50:
-                selected_source = "structure"
-                selected_distance = best_candidate[1] + buffer_distance
-            elif best_candidate[1] > sl_distance:
-                selected_source = "structure"
-                selected_distance = best_candidate[1] + buffer_distance
+    if require_structural_stop and is_fixed_atr:
+        stop_valid = False
+        stop_reason = "REQUIRED_STRUCTURE_STOP_UNAVAILABLE"
+        stop_selection_reason = "FIXED_ATR_MODE_CANNOT_SATISFY_STRUCTURAL_STOP"
+    elif stop_context and not is_fixed_atr and entry > 0 and signal_dir in {"BUY", "SELL"}:
+        protective_key = "swing_low" if signal_dir == "BUY" else "swing_high"
+        protective_levels = _structure_levels(stop_context, protective_key)
+        eligible_levels = [
+            level for level in protective_levels
+            if (level < entry if signal_dir == "BUY" else level > entry)
+        ]
+        if eligible_levels:
+            if structural_stop_required:
+                protected_key = (
+                    "protected_low" if signal_dir == "BUY" else "protected_high"
+                )
+                protected = stop_context.get(protected_key) or {}
+                try:
+                    protected_price = float(
+                        protected.get("price")
+                        if isinstance(protected, dict)
+                        else 0.0
+                    )
+                except (TypeError, ValueError):
+                    protected_price = 0.0
+                protected_is_eligible = (
+                    protected_price in eligible_levels
+                    and (
+                        protected_price < entry
+                        if signal_dir == "BUY"
+                        else protected_price > entry
+                    )
+                )
+                if protected_is_eligible:
+                    selected_swing = protected_price
+                    selected_anchor = {
+                        "price": protected_price,
+                        "index": protected.get("index"),
+                        "label": protected.get("label"),
+                        "kind": protected.get("kind"),
+                    }
+                    stop_selection_reason = (
+                        "LAST_PROTECTED_HIGHER_LOW"
+                        if signal_dir == "BUY"
+                        else "LAST_PROTECTED_LOWER_HIGH"
+                    )
+                else:
+                    selected_swing, selected_anchor = _latest_eligible_swing(
+                        stop_context,
+                        protective_key,
+                        entry,
+                        signal_dir,
+                    )
+                if selected_swing is None:
+                    stop_valid = False
+                    stop_reason = "REQUIRED_STRUCTURE_SWING_UNAVAILABLE"
+                    stop_selection_reason = (
+                        "NO_PROTECTED_OR_CONFIRMED_SWING_ON_REQUIRED_TIMEFRAME"
+                    )
+                elif not protected_is_eligible:
+                    stop_selection_reason = "LAST_CONFIRMED_SWING_ON_REQUIRED_TIMEFRAME"
             else:
-                selected_distance = max(sl_distance, best_candidate[1] + buffer_distance)
+                nearest_swing = (
+                    max(eligible_levels) if signal_dir == "BUY" else min(eligible_levels)
+                )
+                protected_key = "protected_low" if signal_dir == "BUY" else "protected_high"
+                protected = stop_context.get(protected_key) or {}
+                raw_protected_price = (
+                    protected.get("price") if isinstance(protected, dict) else None
+                )
+                try:
+                    protected_price = float(raw_protected_price or 0.0)
+                except (TypeError, ValueError):
+                    protected_price = 0.0
+                protected_eligible = protected_price in eligible_levels
+                protected_distance = abs(entry - protected_price) + buffer_distance
+                nearest_distance = abs(entry - nearest_swing) + buffer_distance
+
+                if protected_eligible and (
+                    protected_distance <= configured_sl_cap
+                    or nearest_distance > configured_sl_cap
+                ):
+                    selected_swing = protected_price
+                    selected_anchor = {
+                        "price": protected_price,
+                        "index": protected.get("index") if isinstance(protected, dict) else None,
+                        "label": protected.get("label") if isinstance(protected, dict) else None,
+                        "kind": protected.get("kind") if isinstance(protected, dict) else None,
+                    }
+                    stop_selection_reason = str(
+                        (protected.get("reason") if isinstance(protected, dict) else None)
+                        or ("PROTECTED_HL" if signal_dir == "BUY" else "PROTECTED_LH")
+                    )
+                else:
+                    selected_swing = nearest_swing
+                    selected_anchor = _structure_anchor(
+                        stop_context, protective_key, nearest_swing
+                    )
+                    stop_selection_reason = (
+                        "PROTECTED_SWING_EXCEEDS_SL_CAP_USE_NEAREST_CONFIRMED_SWING"
+                        if protected_eligible
+                        else "NEAREST_CONFIRMED_SWING_NO_PROTECTED_SWING"
+                    )
+
+            if selected_swing is not None:
+                structure_candidates["swing"] = abs(entry - selected_swing)
+        elif require_structural_stop:
+            stop_valid = False
+            stop_reason = "REQUIRED_STRUCTURE_SWING_UNAVAILABLE"
+            stop_selection_reason = "NO_CONFIRMED_SWING_ON_REQUIRED_TIMEFRAME"
+    elif require_structural_stop:
+        stop_valid = False
+        stop_reason = "REQUIRED_STRUCTURE_STOP_UNAVAILABLE"
+        stop_selection_reason = "NO_STRUCTURE_DATA_ON_REQUIRED_TIMEFRAME"
+
+    if require_structural_stop and not stop_valid and selected_swing is None:
+        selected_source = "unavailable"
+
+    if not is_fixed_atr and structure_candidates and selected_swing is not None:
+        selected_source = "structure"
+        if signal_dir == "BUY":
+            selected_distance = entry - (selected_swing - buffer_distance)
+        else:
+            selected_distance = (selected_swing + buffer_distance) - entry
+        if selected_distance <= 0:
+            if require_structural_stop:
+                stop_valid = False
+                stop_reason = "REQUIRED_STRUCTURE_SWING_INVALID"
+                stop_selection_reason = "INVALID_SWING_ON_REQUIRED_TIMEFRAME"
+            else:
+                selected_source = "atr"
+                selected_distance = sl_distance
+                selected_swing = None
+                selected_anchor = {}
+                stop_selection_reason = "INVALID_STRUCTURE_ANCHOR_ATR_FALLBACK"
+                structure_candidates.clear()
 
     if broker_stop_level and float(broker_stop_level) > 0:
         selected_distance = max(selected_distance, float(broker_stop_level))
-        if selected_distance == float(broker_stop_level) and selected_source != "structure":
+        if (
+            selected_distance == float(broker_stop_level)
+            and selected_source not in {"structure", "fixed_atr"}
+        ):
             selected_source = "broker"
 
     # [FER3ON-FIX-2026-08-19] CORE FIX: actual R:R 0.67-0.93 -> forced 1.5-3.2
@@ -290,36 +548,82 @@ def calculate_adaptive_sl_tp(
     rr_base += (0.20 if str(execution_grade or "").upper() in {"A", "A+", "ELITE"} else 0.0)
     rr_base -= volatility_ratio * 0.12
     rr_base -= (0.15 if str(market_regime or "").upper() == "CRISIS" else 0.0)
-    rr_base += (0.10 if str(strategy or "").upper() in {"SWING", "DAILY"} else 0.0)
+    rr_base += (0.10 if str(strategy or "").upper() == "DAILY" else 0.0)
     rr_base += (lot_scale - 1.0) * 0.30
     rr_base += brain_ratio * 0.25
     rr_base += dna_ratio * 0.15
 
     # HARD FLOOR at 1.5 to prevent avg_win < avg_loss inversion; ceiling raised to 3.2
-    risk_reward = _normalize(rr_base, 1.5, 3.2)
+    risk_reward = (
+        fixed_tp_multiplier / fixed_sl_multiplier
+        if is_fixed_atr and fixed_sl_multiplier > 0
+        else _normalize(rr_base, 1.5, 3.2)
+    )
 
     if broker_stop_level and float(broker_stop_level) > 0:
         safety_floor = max(safety_floor, float(broker_stop_level))
     elif safety_floor <= 0 and broker_stop_fallback and float(broker_stop_fallback) > 0:
         safety_floor = float(broker_stop_fallback)
 
-    selected_distance = _normalize(selected_distance, safety_floor, max_sl_value)
-    sl_distance = _normalize(selected_distance, safety_floor, max_sl_value)
-    tp_distance = sl_distance * risk_reward
+    if safety_floor > configured_sl_cap:
+        stop_valid = False
+        stop_reason = "BROKER_MINIMUM_EXCEEDS_SL_CAP"
+        max_sl_value = safety_floor
+    if (
+        not structural_stop_required
+        and
+        selected_distance > max_sl_value
+        and selected_source == "structure"
+        and stop_valid
+    ):
+        stop_valid = False
+        stop_reason = "STRUCTURAL_STOP_EXCEEDS_SL_CAP"
 
-    # SCALP and MICRO use ATR profiles for entry distances. Context still
-    # participates in diagnostics and the final safety floor/cap.
-    atr_profiles = {
-        "SCALP": (float(SCALP_SL_ATR_MULT), float(SCALP_TP_ATR_MULT)),
-        "MICRO": (float(MICRO_SL_ATR_MULT), float(MICRO_TP_ATR_MULT)),
-    }
-    profile = atr_profiles.get(str(strategy or "").upper())
-    if profile:
-        sl_multiplier, tp_multiplier = profile
-        profile_max_sl = min(float(max_sl), float(MAX_SL_DISTANCE_DOLLARS))
-        sl_distance = _normalize(atr_value * sl_multiplier, safety_floor, profile_max_sl)
-        tp_distance = max(sl_distance, atr_value * tp_multiplier)
-        risk_reward = tp_distance / sl_distance if sl_distance else 0.0
+    if structural_stop_required:
+        selected_distance = max(selected_distance, safety_floor)
+        sl_distance = selected_distance
+    else:
+        selected_distance = _normalize(selected_distance, safety_floor, max_sl_value)
+        sl_distance = _normalize(selected_distance, safety_floor, max_sl_value)
+
+    min_structural_rr = 1.5
+    max_structural_rr = 3.2
+    tp_cap = max(
+        sl_distance * float(get_tp_sl_multiplier(strategy or "")),
+        atr_value * float(get_tp_cap_multiplier(strategy or "")),
+    )
+    tp_cap = min(tp_cap, sl_distance * max_structural_rr)
+    target_levels = []
+    if not is_fixed_atr and entry > 0 and signal_dir in {"BUY", "SELL"}:
+        target_key = "swing_high" if signal_dir == "BUY" else "swing_low"
+        for level in _structure_levels(target_context, target_key):
+            if (level > entry if signal_dir == "BUY" else level < entry):
+                target_levels.append(level)
+        target_key_plural = "equal_highs" if signal_dir == "BUY" else "equal_lows"
+        for level in target_context.get(target_key_plural, []) or []:
+            try:
+                target_level = float(level)
+            except (TypeError, ValueError):
+                continue
+            if (
+                target_level > entry
+                if signal_dir == "BUY"
+                else 0 < target_level < entry
+            ):
+                target_levels.append(target_level)
+
+    target_distances = sorted({
+        round(abs(level - entry), 8)
+        for level in target_levels
+        if min_structural_rr * sl_distance <= abs(level - entry) <= tp_cap
+    })
+    if target_distances and stop_valid:
+        tp_distance = target_distances[0]
+        risk_reward = tp_distance / sl_distance if sl_distance else risk_reward
+        target_price = entry + tp_distance if signal_dir == "BUY" else entry - tp_distance
+        target_source = "structure"
+    else:
+        tp_distance = sl_distance * risk_reward
 
     def _build_tp_tiers(
         strategy: Optional[str],
@@ -392,8 +696,23 @@ def calculate_adaptive_sl_tp(
         "risk_reward": round(risk_reward, 2),
         "stop_distance": round(sl_distance, 2),
         "dynamic_rr": round(risk_reward, 2),
-        "reason": "STRUCTURE_STOP" if selected_source == "structure" else "ADAPTIVE_ATR",
+        "reason": (
+            "FIXED_ATR_PROFILE" if is_fixed_atr
+            else "STRUCTURE_STOP" if selected_source == "structure"
+            else "ADAPTIVE_ATR"
+        ),
+        "sltp_mode": SLTP_MODE,
         "selected_stop_source": selected_source,
+        "selected_swing": round(selected_swing, 5) if selected_swing is not None else None,
+        "selected_stop_anchor": selected_anchor,
+        "stop_timeframe": str(stop_timeframe or ""),
+        "stop_selection_reason": stop_selection_reason,
+        "structure_buffer": round(buffer_distance, 5) if selected_source == "structure" else 0.0,
+        "stop_valid": stop_valid,
+        "stop_reason": stop_reason,
+        "stop_distance_cap_applied": not structural_stop_required,
+        "target_source": target_source,
+        "target_price": round(target_price, 5) if target_price is not None else None,
         "structure_candidates": structure_candidates,
         "atr_distance": round(atr_value * sl_multiplier, 2),
         "regime_factor": round(_regime_factor(market_regime), 3),
@@ -423,6 +742,7 @@ def calculate_adaptive_sl_tp(
     }
     print(
         "📐 ADAPTIVE SL ENGINE"
+        f" | Mode={diagnostics['sltp_mode']}"
         f" | ATR={diagnostics['atr']}"
         f" | Regime={diagnostics['market_regime']}"
         f" | Quality={diagnostics['quality_score']}"

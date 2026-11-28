@@ -20,7 +20,7 @@ def run_spec_runtime(*, mt5_available=True, memory_available=True, telegram_avai
     return {
         "runtime_state": runtime_state,
         "watchdog": watchdog,
-        "position_limits": evaluate_position_limits(strategy="SCALP", current_positions=4, total_positions=7),
+        "position_limits": evaluate_position_limits(strategy="SMC", current_positions=4, total_positions=7),
         "cooperation_score": compute_ai_cooperation_score(
             memory_score=90,
             ml_score=88,

@@ -84,6 +84,15 @@ class OpportunityRank:
             )
 
 
+def effective_risk_adjustment(
+    rank: OpportunityRank,
+    *,
+    live_enabled: bool,
+) -> float:
+    """Return allocator sizing influence only after explicit live promotion."""
+    return rank.risk_adjustment if live_enabled else 1.0
+
+
 def rank_opportunity(
     quality_score: float = 0.0,
     confidence_pct: float = 0.0,
@@ -93,6 +102,11 @@ def rank_opportunity(
     mtf_strength: int = 0,
     execution_grade: str = "UNKNOWN",
     daily_bias_alignment: bool = False,
+    candidate_id: Optional[str] = None,
+    symbol: Optional[str] = None,
+    strategy: Optional[str] = None,
+    direction: Optional[str] = None,
+    decision_bar_time: Optional[Any] = None,
 ) -> OpportunityRank:
     """
     Rank opportunity for sizing: EXCELLENT(100%) → GOOD(70%) → FAIR(40%) → WEAK(reject).
@@ -149,7 +163,7 @@ def rank_opportunity(
             f"ctx={context_score:.0f} bonus={bonus:.0f} → {final_score:.0f}"
         )
         
-        return OpportunityRank(
+        result = OpportunityRank(
             grade=grade,
             score=final_score,
             lot_multiplier=lot_m,
@@ -157,6 +171,23 @@ def rank_opportunity(
             reasoning=reason,
             should_reject=(grade == 'WEAK'),
         )
+        if candidate_id:
+            _log_evaluation({
+                "candidate_id": candidate_id,
+                "signal_id": candidate_id,
+                "symbol": symbol,
+                "direction": str(direction or "").upper() or None,
+                "strategy": str(strategy or "UNKNOWN").upper(),
+                "decision_bar_time": decision_bar_time,
+                "grade": result.grade,
+                "score": result.score,
+                "lot_multiplier": result.lot_multiplier,
+                "risk_adjustment": result.risk_adjustment,
+                "action": "SKIP" if result.should_reject else "RANKED",
+                "reason": result.reasoning,
+                "logged_at": _utc_now_iso(),
+            })
+        return result
     except Exception as e:
         # Fail-closed
         return OpportunityRank(
@@ -349,11 +380,7 @@ def evaluate_opportunity(snapshot: Optional[Dict[str, Any]] = None,
 def _log_evaluation(rec: Dict[str, Any]) -> bool:
     try:
         p = _log_path()
-        d = os.path.dirname(p)
-        if d:
-            os.makedirs(d, exist_ok=True)
-        with open(p, "a", encoding="utf-8") as f:
-            f.write(json.dumps(rec, ensure_ascii=False, default=str) + "\n")
-        return True
+        from core.trade_event_ledger import append_candidate_record
+        return append_candidate_record(p, rec)
     except Exception:
         return False

@@ -23,18 +23,11 @@ from typing import Dict
 from core.adaptive_learning import load_state
 from core.settings import (
     TIER_SILVER_MIN_SCORE,
-    SCALP_MIN_QUALITY,
-    SWING_MIN_QUALITY,
 )
 
 # Per-strategy default floor, used when there isn't enough real data yet.
-# Falls back to TIER_SILVER_MIN_SCORE for strategies without their own
-# dedicated *_MIN_QUALITY setting (SMC, DAILY).
 DEFAULT_FLOORS: Dict[str, float] = {
-    'SCALP': SCALP_MIN_QUALITY,
-    'SWING': SWING_MIN_QUALITY,
     'SMC': TIER_SILVER_MIN_SCORE,
-    'MICRO': TIER_SILVER_MIN_SCORE,
     'DAILY': TIER_SILVER_MIN_SCORE,
 }
 

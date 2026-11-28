@@ -77,7 +77,9 @@ def detect_fvg(rates, lookback=15):
 
     current_price = rates[-1]['close']
 
-    for i in range(len(rates) - 3, max(0, len(rates) - lookback), -1):
+    # Leave the latest closed candle for a later retest; it cannot create
+    # and retest the same gap in one candle.
+    for i in range(len(rates) - 4, max(0, len(rates) - lookback), -1):
         c0 = rates[i]
         c1 = rates[i + 1]  # الشمعة المحركة
         c2 = rates[i + 2]

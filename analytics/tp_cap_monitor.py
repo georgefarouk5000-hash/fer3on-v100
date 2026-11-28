@@ -3,7 +3,7 @@
 # =============================================================================
 # السياق: TP_CAPPING_IMPLEMENTATION_REPORT.md يوثّق أن ميزة TP Capping
 # (core/settings.py: get_tp_cap_multiplier/get_tp_sl_multiplier، مُطبَّقة في
-# main.py::_build_order_request و core/strategy_runners.py::
+# main.py::_build_order_request::
 # _build_order_request_generic) جاهزة ومُفعَّلة فعليًا وبدون شرط — لكن التقرير
 # نفسه يوصي باختبارها على بيانات حية لأسبوعين على الأقل قبل الاعتماد الكامل
 # على أرقامها. المشكلة: لم يكن هناك أي تسجيل لعدد مرات التفعيل الفعلي ولا
@@ -65,7 +65,7 @@ def record_tp_cap_event(
     """Append one row every time the TP cap actually clips a TP.
 
     Only called when tp_dist_requested > tp_dist_capped (see call sites in
-    main.py and core/strategy_runners.py) — an uncapped trade never appears
+    main.py) — an uncapped trade never appears
     in this log, so "rows in this file" already answers "how often does it
     trigger". Never raises: a logging failure here must never be able to
     turn into a blocked or malformed trade.

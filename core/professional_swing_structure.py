@@ -46,6 +46,47 @@ def _swing_points(rates: List[Dict[str, Any]], left: int = 3, right: int = 3) ->
     return highs, lows
 
 
+def _label_swing_points(
+    points: List[Tuple[int, float]],
+    *,
+    high: bool,
+) -> List[Dict[str, Any]]:
+    labeled: List[Dict[str, Any]] = []
+    previous_price: Optional[float] = None
+    for index, price in points:
+        if previous_price is None:
+            label = "INITIAL_HIGH" if high else "INITIAL_LOW"
+        elif price > previous_price:
+            label = "HH" if high else "HL"
+        elif price < previous_price:
+            label = "LH" if high else "LL"
+        else:
+            label = "EQH" if high else "EQL"
+        labeled.append({"index": index, "price": price, "label": label})
+        previous_price = price
+    return labeled
+
+
+def _protected_swing(
+    swing_highs: List[Dict[str, Any]],
+    swing_lows: List[Dict[str, Any]],
+    bias: str,
+) -> Dict[str, Any]:
+    if bias == "BUY" and swing_lows and swing_lows[-1]["label"] == "HL":
+        return {
+            **swing_lows[-1],
+            "kind": "protected_low",
+            "reason": "LAST_CONFIRMED_HIGHER_LOW",
+        }
+    if bias == "SELL" and swing_highs and swing_highs[-1]["label"] == "LH":
+        return {
+            **swing_highs[-1],
+            "kind": "protected_high",
+            "reason": "LAST_CONFIRMED_LOWER_HIGH",
+        }
+    return {}
+
+
 def _detect_bos(rates: List[Dict[str, Any]]) -> Tuple[str, float, bool]:
     """
     [FER3ON-FIX-2026-09-02] BOS اكتشاف معادل
@@ -152,6 +193,10 @@ def analyze_swing_structure(rates: List[Dict[str, Any]], current_price: Optional
             "structure_strength": 0.0,
             "swing_high": 0.0,
             "swing_low": 0.0,
+            "swing_highs": [],
+            "swing_lows": [],
+            "protected_high": {},
+            "protected_low": {},
             "bos": "NONE",
             "choch": "NONE",
             "equal_highs": [],
@@ -161,12 +206,14 @@ def analyze_swing_structure(rates: List[Dict[str, Any]], current_price: Optional
         }
 
     highs, lows = _swing_points(rates)
+    swing_highs = _label_swing_points(highs, high=True)
+    swing_lows = _label_swing_points(lows, high=False)
     if highs and lows:
         swing_high = max(price for _, price in highs[-3:])
         swing_low = min(price for _, price in lows[-3:])
     else:
-        swing_high = max(float(c.get("high", 0.0) or 0.0) for c in rates)
-        swing_low = min(float(c.get("low", 0.0) or 0.0) for c in rates)
+        swing_high = max(_get_rate_field(c, "high") for c in rates)
+        swing_low = min(_get_rate_field(c, "low") for c in rates)
 
     if current_price is None:
         current_price = _get_rate_field(rates[-1], "close")
@@ -181,6 +228,7 @@ def analyze_swing_structure(rates: List[Dict[str, Any]], current_price: Optional
         bias = "SELL"
     else:
         bias = "NEUTRAL"
+    protected_swing = _protected_swing(swing_highs, swing_lows, bias)
 
     if current_price > swing_low and current_price < swing_high:
         strength = 55.0 + min(abs(current_price - ((swing_high + swing_low) / 2.0)) / max(swing_high - swing_low, 1e-9) * 35.0, 35.0)
@@ -213,6 +261,16 @@ def analyze_swing_structure(rates: List[Dict[str, Any]], current_price: Optional
         "structure_strength": round(strength, 2),
         "swing_high": round(swing_high, 2),
         "swing_low": round(swing_low, 2),
+        "swing_highs": swing_highs,
+        "swing_lows": swing_lows,
+        "last_swing_high": swing_highs[-1]["price"] if swing_highs else None,
+        "last_swing_low": swing_lows[-1]["price"] if swing_lows else None,
+        "protected_high": (
+            protected_swing if protected_swing.get("kind") == "protected_high" else {}
+        ),
+        "protected_low": (
+            protected_swing if protected_swing.get("kind") == "protected_low" else {}
+        ),
         "bos": bos,
         "choch": choch,
         "equal_highs": equal_levels["equal_highs"],
@@ -259,6 +317,11 @@ def select_structural_targets(analysis: Dict[str, Any], entry_price: Optional[fl
     entry_value = _coerce_float(entry_price, 0.0)
     bias = str(signal or analysis.get("structure_bias", "NEUTRAL") or "NEUTRAL").upper()
     targets: List[Dict[str, Any]] = []
+    if entry_value <= 0 or bias not in {"BUY", "SELL"}:
+        return {
+            "targets": [],
+            "best_target": {"name": "None", "price": entry_value, "distance": 0.0, "type": "none"},
+        }
 
     swing_high = _coerce_float(analysis.get("swing_high", 0.0), 0.0)
     swing_low = _coerce_float(analysis.get("swing_low", 0.0), 0.0)
@@ -267,8 +330,15 @@ def select_structural_targets(analysis: Dict[str, Any], entry_price: Optional[fl
     equal_lows = analysis.get("equal_lows") or []
 
     if bias == "BUY":
-        if swing_high > entry_value:
-            targets.append({"name": "Swing High", "price": swing_high, "distance": abs(swing_high - entry_value), "type": "swing"})
+        high_levels = [
+            _coerce_float(level.get("price"), 0.0) if isinstance(level, dict)
+            else _coerce_float(level, 0.0)
+            for level in analysis.get("swing_highs", []) or []
+        ]
+        high_levels.append(swing_high)
+        for level in high_levels:
+            if level > entry_value:
+                targets.append({"name": "Swing High", "price": level, "distance": level - entry_value, "type": "swing"})
         if equal_highs:
             for level in equal_highs:
                 if level > entry_value:
@@ -276,30 +346,60 @@ def select_structural_targets(analysis: Dict[str, Any], entry_price: Optional[fl
         if liquidity_zone > entry_value:
             targets.append({"name": "Liquidity Zone", "price": liquidity_zone, "distance": abs(liquidity_zone - entry_value), "type": "liquidity"})
     else:
-        if swing_low < entry_value:
-            targets.append({"name": "Swing Low", "price": swing_low, "distance": abs(entry_value - swing_low), "type": "swing"})
+        low_levels = [
+            _coerce_float(level.get("price"), 0.0) if isinstance(level, dict)
+            else _coerce_float(level, 0.0)
+            for level in analysis.get("swing_lows", []) or []
+        ]
+        low_levels.append(swing_low)
+        for level in low_levels:
+            if 0 < level < entry_value:
+                targets.append({"name": "Swing Low", "price": level, "distance": entry_value - level, "type": "swing"})
         if equal_lows:
             for level in equal_lows:
-                if level < entry_value:
+                if 0 < level < entry_value:
                     targets.append({"name": "Equal Low", "price": level, "distance": abs(entry_value - level), "type": "equal_low"})
         if liquidity_zone < entry_value:
             targets.append({"name": "Liquidity Zone", "price": liquidity_zone, "distance": abs(entry_value - liquidity_zone), "type": "liquidity"})
 
-    if not targets:
-        fallback_price = swing_high if bias == "BUY" else swing_low
-        if fallback_price:
-            targets.append({"name": "Fallback", "price": fallback_price, "distance": abs(fallback_price - entry_value), "type": "fallback"})
-
-    best_target = min(targets, key=lambda item: item["distance"]) if targets else {"name": "None", "price": entry_value, "distance": 0.0, "type": "none"}
+    unique_targets = {
+        (round(float(item["price"]), 5), item["type"]): item
+        for item in targets
+        if float(item["distance"]) > 0
+    }
+    targets = sorted(unique_targets.values(), key=lambda item: item["distance"])
+    best_target = targets[0] if targets else {"name": "None", "price": entry_value, "distance": 0.0, "type": "none"}
     return {"targets": targets, "best_target": best_target}
 
 
-def build_swing_structure_report(analysis: Dict[str, Any], entry_price: Optional[float] = None, signal: Optional[str] = None, stop_distance: Optional[float] = None, tp_distance: Optional[float] = None, final_rr: Optional[float] = None) -> str:
+def build_swing_structure_report(
+    analysis: Dict[str, Any],
+    entry_price: Optional[float] = None,
+    signal: Optional[str] = None,
+    stop_distance: Optional[float] = None,
+    tp_distance: Optional[float] = None,
+    final_rr: Optional[float] = None,
+    stop_source: Optional[str] = None,
+    stop_anchor: Optional[Dict[str, Any]] = None,
+    stop_reason: Optional[str] = None,
+    stop_buffer: Optional[float] = None,
+    target_source: Optional[str] = None,
+    target_price: Optional[float] = None,
+) -> str:
     bias = str(signal or analysis.get("structure_bias", "NEUTRAL") or "NEUTRAL").upper()
     trend = "Bullish" if bias == "BUY" else "Bearish" if bias == "SELL" else "Neutral"
     entry_value = _coerce_float(entry_price, 0.0)
     strength = _coerce_float(analysis.get("structure_strength", 0.0), 0.0)
     entry_reason = str(analysis.get("entry_reason", "STRUCTURE"))
+    anchor = stop_anchor or {}
+    anchor_price = anchor.get("price")
+    anchor_label = str(anchor.get("label") or anchor.get("kind") or "UNLABELED")
+    anchor_index = anchor.get("index")
+    anchor_detail = (
+        f"{anchor_label} @ {float(anchor_price):.5f} (index={anchor_index})"
+        if anchor_price is not None
+        else "N/A"
+    )
     lines = [
         "SWING STRUCTURE REPORT",
         f"Primary Trend : {trend}",
@@ -308,16 +408,24 @@ def build_swing_structure_report(analysis: Dict[str, Any], entry_price: Optional
         "Entry Reason :",
         entry_reason,
         "Stop Source :",
-        "Last Swing",
+        str(stop_source or "ATR"),
+        "Stop Anchor :",
+        anchor_detail,
+        "Stop Selection Reason :",
+        str(stop_reason or "ATR_FALLBACK"),
         "ATR Buffer :",
-        f"{stop_distance:.1f}" if stop_distance is not None else "N/A",
+        f"{stop_buffer:.5f}" if stop_buffer is not None else "N/A",
         "Stop Distance :",
         f"{stop_distance:.1f}" if stop_distance is not None else "N/A",
         "Target Source :",
-        "Previous Swing / Liquidity",
+        str(target_source or "RR_FALLBACK"),
+        "Target Price :",
+        f"{target_price:.5f}" if target_price is not None else "N/A",
+        "Target Distance :",
+        f"{tp_distance:.1f}" if tp_distance is not None else "N/A",
         "Final RR :",
         f"{final_rr:.2f}" if final_rr is not None else "N/A",
         "Decision :",
-        "TARGET AVAILABLE" if entry_value > 0 else "NO TARGET",
+        "TARGET AVAILABLE" if target_price is not None and entry_value > 0 else "RR FALLBACK",
     ]
     return "\n".join(lines)

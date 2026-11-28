@@ -44,35 +44,6 @@ def get_strategy_confidence(strategy):
 
 
 # =========================================
-# STRATEGY ALLOWED
-# =========================================
-
-def strategy_allowed(strategy, market_regime):
-    normalized_strategy = str(strategy or "").upper()
-    normalized_regime = str(market_regime or "").upper()
-
-    if normalized_regime == "RANGING" and normalized_strategy in {"SCALP", "MICRO", "SMC"}:
-        return True
-
-    rows = load_memory_records()
-    strat_rows = [
-        r for r in rows
-        if str(r.get("strategy", "")).upper() == normalized_strategy
-        and str(r.get("market_regime", "")).upper() == normalized_regime
-    ]
-
-    if len(strat_rows) < 5:
-        return True
-
-    wins = sum(1 for r in strat_rows if str(r.get("result", "")).upper() == "WIN")
-    winrate = wins / len(strat_rows)
-    if winrate < 0.35:
-        print(f"⛔ {strategy} BLOCKED in {market_regime} (WR={round(winrate * 100, 1)}%)")
-        return False
-    return True
-
-
-# =========================================
 # SELF OPTIMIZATION REPORT
 # =========================================
 
@@ -88,7 +59,7 @@ def self_optimize():
     print("🤖 SELF OPTIMIZATION REPORT")
     print("=" * 45)
 
-    for strategy in ["SCALP", "DAILY", "SWING", "SMC"]:
+    for strategy in ["DAILY", "SMC"]:
         strat_rows = [r for r in rows if str(r.get("strategy", "")).upper() == strategy]
         if len(strat_rows) < 5:
             continue

@@ -125,7 +125,7 @@ def _micro_pattern(rates, context=None):
 # ANALYZE SINGLE TF
 # =========================================
 
-def _analyze_tf(rates, tf_name, signal=None, context=None):
+def _analyze_tf(rates, tf_name, signal=None, context=None, verbose=True):
 
     enriched = analyze_candle_context(
         rates,
@@ -159,13 +159,14 @@ def _analyze_tf(rates, tf_name, signal=None, context=None):
             weight = 0
             strength = 0
 
-    print(
-        f"🕯️ CANDLE TF:{tf_name}"
-        f" | Pattern:{pattern_name}"
-        f" | Dir:{direction}"
-        f" | Strength:{strength}"
-        f" | Weight:{weight}"
-    )
+    if verbose:
+        print(
+            f"🕯️ CANDLE TF:{tf_name}"
+            f" | Pattern:{pattern_name}"
+            f" | Dir:{direction}"
+            f" | Strength:{strength}"
+            f" | Weight:{weight}"
+        )
 
     return pattern_name, direction, weight, strength
 
@@ -178,23 +179,21 @@ def _aggregate_weights(
     signal,
     m5_data,
     m15_data,
-    strategy="SWING"
+    strategy="SMC"
 ):
 
     score = 0.0
     reasons = []
 
-    strategy_key = str(strategy or "SWING").upper()
+    strategy_key = str(strategy or "SMC").upper()
 
     # =========================================
     # STRATEGY BONUSES
     # =========================================
 
     bonus_map = {
-        "MICRO": (6, 0),
-        "SCALP": (5, 1),
-        "RECOVERY": (5, 1),
         "SMC": (4, 2),
+        "DAILY": (1, 5),
     }
 
     if strategy_key in bonus_map:
@@ -206,22 +205,7 @@ def _aggregate_weights(
     # THRESHOLDS
     # =========================================
 
-    if strategy_key == "MICRO":
-
-        confirmed_threshold = 0.8
-        penalty = 0.20
-
-    elif strategy_key == "SCALP":
-
-        confirmed_threshold = 1.2
-        penalty = 0.35
-
-    elif strategy_key == "RECOVERY":
-
-        confirmed_threshold = 1.0
-        penalty = 0.25
-
-    elif strategy_key == "SMC":
+    if strategy_key == "SMC":
 
         confirmed_threshold = 1.4
         penalty = 0.40
@@ -334,7 +318,10 @@ def check_candle_trigger(
     symbol,
     signal,
     strategy,
-    rates=None
+    rates=None,
+    rates_m15=None,
+    verbose=True,
+    deduplicate_closed_candles=True,
 ):
 
     rates_m5 = rates
@@ -347,12 +334,13 @@ def check_candle_trigger(
             12
         )
 
-    rates_m15 = mt5.copy_rates_from_pos(
-        symbol,
-        mt5.TIMEFRAME_M15,
-        0,
-        12
-    )
+    if rates_m15 is None:
+        rates_m15 = mt5.copy_rates_from_pos(
+            symbol,
+            mt5.TIMEFRAME_M15,
+            0,
+            12
+        )
 
     if rates_m5 is None or len(rates_m5) < 3:
         return {
@@ -375,14 +363,16 @@ def check_candle_trigger(
         rates_m5,
         "M5",
         signal=signal,
-        context=context
+        context=context,
+        verbose=verbose,
     )
 
     m15_data = _analyze_tf(
         rates_m15,
         "M15",
         signal=signal,
-        context=context
+        context=context,
+        verbose=verbose,
     )
 
     result = _aggregate_weights(
@@ -402,8 +392,11 @@ def check_candle_trigger(
     # =========================================
 
     # Closed-candle time stamps for duplicate guard
-    _m5_closed,  _m5_dup  = get_closed_candle(rates_m5,  symbol, "M5")
-    _m15_closed, _m15_dup = get_closed_candle(rates_m15, symbol, "M15")
+    if deduplicate_closed_candles:
+        _m5_closed, _m5_dup = get_closed_candle(rates_m5, symbol, "M5")
+        _m15_closed, _m15_dup = get_closed_candle(rates_m15, symbol, "M15")
+    else:
+        _m5_closed, _m15_closed = None, None
 
     gate = evaluate_candle_gate(
         signal         = signal,
@@ -422,19 +415,21 @@ def check_candle_trigger(
         symbol          = symbol,
     )
 
-    print(gate["log_line"])
+    if verbose:
+        print(gate["log_line"])
 
     # =========================================
     # HARD BLOCK — only when ALL 4 spec conditions met
     # =========================================
 
     if gate["hard_block"]:
-        print(
-            f"🛑 CANDLE_HARD_BLOCK"
-            f" | Signal:{signal}"
-            f" | OppPattern:{m5_data[0] if gate['m5_opposite'] else m15_data[0]}"
-            f" | composite_delta={gate['composite_delta']:+.1f}"
-        )
+        if verbose:
+            print(
+                f"🛑 CANDLE_HARD_BLOCK"
+                f" | Signal:{signal}"
+                f" | OppPattern:{m5_data[0] if gate['m5_opposite'] else m15_data[0]}"
+                f" | composite_delta={gate['composite_delta']:+.1f}"
+            )
         return {
             "confirmed": False,
             "pattern": pattern_summary,
@@ -498,18 +493,19 @@ def check_candle_trigger(
         gate_mode, gate_weight = gate_mode_map[gate["execution_mode"]]
         gate_conf = gate_weight > 0
 
-    print(
-        f"🕯️ CANDLE TRIGGER"
-        f" | Signal:{signal}"
-        f" | RawScore:{result['score']:.2f}"
-        f" | GateScore:{composite_score:.2f}"
-        f" | Bonus:{gate['candle_bonus']:+.1f}"
-        f" | Penalty:{gate['candle_penalty']:+.1f}"
-        f" | MTF:{gate['mtf_bonus']:+d}"
-        f" | Weight:{gate_weight}"
-        f" | Mode:{gate_mode}"
-        f" | HardWarn:{gate['hard_warning']}"
-    )
+    if verbose:
+        print(
+            f"🕯️ CANDLE TRIGGER"
+            f" | Signal:{signal}"
+            f" | RawScore:{result['score']:.2f}"
+            f" | GateScore:{composite_score:.2f}"
+            f" | Bonus:{gate['candle_bonus']:+.1f}"
+            f" | Penalty:{gate['candle_penalty']:+.1f}"
+            f" | MTF:{gate['mtf_bonus']:+d}"
+            f" | Weight:{gate_weight}"
+            f" | Mode:{gate_mode}"
+            f" | HardWarn:{gate['hard_warning']}"
+        )
 
     # =========================================
     # SMART EXECUTION
@@ -517,10 +513,11 @@ def check_candle_trigger(
 
     if not gate_conf:
 
-        print(
-            f"⏸ WAITING CANDLE TRIGGER"
-            f" | Mode:{gate_mode}"
-        )
+        if verbose:
+            print(
+                f"⏸ WAITING CANDLE TRIGGER"
+                f" | Mode:{gate_mode}"
+            )
 
         return {
             "confirmed": False,
@@ -536,13 +533,14 @@ def check_candle_trigger(
             "composite_delta": gate["composite_delta"],
         }
 
-    print(
-        f"✅ CANDLE CONFIRMED"
-        f" | Mode:{gate_mode}"
-        f" | Pattern:{pattern_summary}"
-        f" | Signal:{signal}"
-        f" | Weight:{gate_weight}"
-    )
+    if verbose:
+        print(
+            f"✅ CANDLE CONFIRMED"
+            f" | Mode:{gate_mode}"
+            f" | Pattern:{pattern_summary}"
+            f" | Signal:{signal}"
+            f" | Weight:{gate_weight}"
+        )
 
     return {
         "confirmed": True,
@@ -566,11 +564,4 @@ def check_candle_trigger(
 # =========================================
 
 def candle_trigger_required(strategy):
-
-    return str(strategy or "").upper() in (
-        "SCALP",
-        "SMC",
-        "MICRO",
-        "RECOVERY",
-    )
-
+    return str(strategy or "").upper() in ("SMC", "DAILY")

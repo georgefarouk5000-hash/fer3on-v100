@@ -1,4 +1,4 @@
-"""Demo script: show adaptive SL/TP before and after per-strategy TP caps.
+"""Demo script: show adaptive SL/TP for active strategies.
 
 Run with: python scripts/tp_cap_demo.py
 """
@@ -10,7 +10,7 @@ from core.settings import (
 
 SCENARIOS = [
     {
-        'strategy': 'SCALP',
+        'strategy': 'DAILY',
         'atr': 0.5,
         'quality_score': 55,
         'session': 'LONDON',

@@ -165,6 +165,7 @@ def evaluate_portfolio_shadow(
     open_trades: Optional[List[Dict[str, Any]]] = None,
     account_balance: float = BASE_ACCOUNT_BALANCE,
     equity: float = BASE_ACCOUNT_BALANCE,
+    candidate_id: Optional[str] = None,
 ) -> PortfolioBrainOutput:
     """
     التقييم الرئيسي لـ PORTFOLIO_BRAIN في وضع Shadow.
@@ -229,12 +230,13 @@ def evaluate_portfolio_shadow(
         _ensure_dirs()
         record = {
             "ts": datetime.now(timezone.utc).isoformat(),
+            "candidate_id": candidate_id,
             "snapshot": asdict(snapshot),
             "output": asdict(output),
         }
         try:
-            with open(_SHADOW_LOG_FILE, "a", encoding="utf-8") as f:
-                f.write(json.dumps(record, ensure_ascii=False) + "\n")
+            from core.trade_event_ledger import append_candidate_record
+            append_candidate_record(_SHADOW_LOG_FILE, record)
         except Exception as e:
             print(f"[PORTFOLIO_BRAIN] Log error: {e}")
 

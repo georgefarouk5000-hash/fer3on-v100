@@ -22,12 +22,15 @@
 from __future__ import annotations
 
 import csv
+import json
 import os
 from datetime import datetime, timezone
 from typing import List, Set
 
 from analytics.truth_layer import TradeRecord, append_trade, load_all_trades
 from core.data_integrity import HISTORY_FILE
+
+FINAL_TRADE_RESULTS = {"WIN", "LOSS", "BREAKEVEN"}
 
 
 # =============================================================================
@@ -83,6 +86,18 @@ def _csv_row_to_trade_record(row: dict) -> TradeRecord:
 
     result_str = str(row.get("result") or "").upper()
     is_win = result_str == "WIN"
+    raw_conditions = row.get("entry_conditions")
+    if isinstance(raw_conditions, list):
+        entry_conditions = [str(value) for value in raw_conditions]
+    else:
+        try:
+            parsed_conditions = json.loads(str(raw_conditions or "[]"))
+            entry_conditions = (
+                [str(value) for value in parsed_conditions]
+                if isinstance(parsed_conditions, list) else []
+            )
+        except (TypeError, ValueError):
+            entry_conditions = []
 
     try:
         ticket = int(float(str(row.get("ticket") or 0)))
@@ -101,12 +116,20 @@ def _csv_row_to_trade_record(row: dict) -> TradeRecord:
         profit=profit,
         rr_achieved=rr,
         quality_score=quality,
+        entry_reason=str(row.get("entry_reason") or ""),
+        entry_conditions=entry_conditions,
         is_win=is_win,
         build_id=str(row.get("build_id") or ""),
         extra={
             "source": "csv_truth_bridge",
             "exec_grade": str(row.get("exec_grade") or ""),
             "brain_score": str(row.get("brain_score") or ""),
+            "entry_cost_complete": (
+                str(row.get("entry_cost_complete") or "").strip().lower() == "true"
+                if str(row.get("entry_cost_complete") or "").strip().lower()
+                in {"true", "false"}
+                else None
+            ),
         },
     )
 
@@ -144,8 +167,8 @@ def sync_csv_to_truth_layer() -> dict:
             for row in reader:
                 result = str(row.get("result") or "").upper()
 
-                # تجاهل الصفقات المفتوحة
-                if result == "OPEN" or result == "":
+                # Only confirmed terminal outcomes belong in performance analytics.
+                if result not in FINAL_TRADE_RESULTS:
                     skipped_open += 1
                     continue
 
@@ -204,7 +227,7 @@ def load_all_trades_merged() -> List[TradeRecord]:
             reader = csv.DictReader(f)
             for row in reader:
                 result = str(row.get("result") or "").upper()
-                if result == "OPEN" or result == "":
+                if result not in FINAL_TRADE_RESULTS:
                     continue
                 try:
                     ticket = int(float(str(row.get("ticket") or 0)))

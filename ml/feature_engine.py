@@ -29,6 +29,8 @@ def extract_live_features(
     mtf_structural,
     atr,
     key_levels=None,
+    current_price=None,
+    as_of=None,
 ):
     """
     يُنتج feature vector كامل من بيانات اللحظة.
@@ -36,15 +38,21 @@ def extract_live_features(
     """
     from brain.trade_dna import get_ml_features
 
-    tick = mt5.symbol_info_tick(symbol)
-    current_price = ((tick.ask + tick.bid)/2) if tick else 0
+    if current_price is None:
+        tick = mt5.symbol_info_tick(symbol)
+        current_price = ((tick.ask + tick.bid)/2) if tick else 0
 
     pdh = key_levels.get("PDH", 0) if key_levels else 0
     pdl = key_levels.get("PDL", 0) if key_levels else 0
     dist_pdh = abs(current_price - pdh) if pdh else 0
     dist_pdl = abs(current_price - pdl) if pdl else 0
 
-    hour = datetime.now(timezone.utc).hour
+    if as_of is None:
+        hour = datetime.now(timezone.utc).hour
+    else:
+        if as_of.tzinfo is None:
+            raise ValueError("as_of must be timezone-aware")
+        hour = as_of.astimezone(timezone.utc).hour
 
     record = {
         "strategy":       strategy,

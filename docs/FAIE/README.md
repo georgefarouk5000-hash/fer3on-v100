@@ -14,9 +14,10 @@ Scenario Engine). كانت إضافية بالكامل، ولم تلمس `main.p
   (XAUUSD/EURUSD/GBPUSD)، ترجع لـ `DEFAULT_WEIGHTS` تلقائيًا لأي رمز غير معروف.
 - **Phase 3 shadow-logging call site** (`brain/faie/shadow_logging.py`) — **هذه المرة فعليًا
   لمست `main.py` و`core/fer3on_decision_authority.py`**، لكن بإضافة سطر تسجيل JSON اختياري
-  فقط (مُعطَّل افتراضيًا عبر `FAIE_SHADOW_LOGGING_ENABLED=False`)، لا يقرأ نتيجته أي كود آخر،
-  ولا يمكنه إطلاقًا التأثير على القرار الحقيقي أو حجم الصفقة أو تنفيذها. راجع `PHASE_2_PROGRESS.md`
-  لسبب اختيار نقطة الربط الفعلية هذه بدل الأربع نقاط التي افترضتها الوثيقة الأصلية.
+  فقط (مفعّل افتراضيًا عبر `FAIE_SHADOW_LOGGING_ENABLED=True` ويمكن تعطيله بمتغير البيئة)،
+  لا يقرأ نتيجته أي كود آخر، ولا يمكنه التأثير على القرار الحقيقي أو حجم الصفقة أو تنفيذها.
+  راجع `PHASE_2_PROGRESS.md` لسبب اختيار نقطة الربط الفعلية هذه بدل الأربع نقاط التي
+  افترضتها الوثيقة الأصلية.
 - **Execution Quality Engine** (`analytics/execution_quality.py`) — تسجيل ما بعد الصفقة
   (انزلاق السعر، تأخير التنفيذ، نسبة الرفض)، مربوط بنقطتي نجاح/رفض الطلب في
   `core/trade_executor.py::execute_trade()` فقط (بعد إرسال الطلب فعليًا للبروكر)، بدون أي

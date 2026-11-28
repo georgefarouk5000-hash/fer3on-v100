@@ -14,7 +14,7 @@
 # What Authority CANNOT do (forbidden):
 #   - Decide direction (BUY/SELL) — that's strategy + unified_decision
 #   - Reject a trade solely because another strategy disagrees
-#   - Treat strategy-cross-dir (e.g. DAILY=BUY, SCALP=SELL) as a Conflict.
+#   - Treat opposing strategy signals as a Conflict.
 #     This is Portfolio Diversification, not Conflict.
 #
 # This module is the SOLE gate for risk. Strategy + Unified Decision remain
@@ -39,18 +39,15 @@ from typing import Any, Dict, List, Optional, Tuple
 import threading
 
 from core.settings import (
-    MAX_RISK_TOTAL,
     MAX_LOT,
-    BASE_RISK_SCALP,
     BASE_RISK_DAILY,
-    BASE_RISK_SWING,
     BASE_RISK_SMC,
-    BASE_RISK_MICRO,
+    BASE_RISK_IMPULSE_RETEST,
+    BASE_RISK_TSM,
+    BASE_RISK_FER3ON_PLUS4,
     HARD_RISK_MAX_PER_TRADE,
     HARD_RISK_MAX_PER_TRADE_CEILING,
-    HARD_RISK_DAILY_LOSS_PERCENT,
     RISK_PER_TRADE_PERCENT,
-    MAX_RISK_PER_DAY_PERCENT,
     BASE_ACCOUNT_BALANCE,
     PORTFOLIO_RISK_AUTHORITY_ACTIVE,
     PORTFOLIO_RISK_AUTHORITY_CAN_REJECT,
@@ -59,12 +56,15 @@ from core.settings import (
     MAX_OPEN_PER_STRATEGY,
     PER_STRATEGY_MAX_OPEN_LIMITS,
     MAX_OPEN_PER_SYMBOL_DIRECTION,
+    MAX_TOTAL_OPEN_RISK_PERCENT,
     # === V3.5 Fairness: read UNIFIED_DEFAULTS from settings only ===
     ML_AUTHORITY_WEIGHT,
     ML_ADVISOR_WEIGHT,
     ML_BOOST_MAX_POINTS,
     ML_PENALTY_MAX_PTS,
 )
+from core.daily_loss_guard import get_daily_loss_status
+from core.risk_limits import daily_loss_limit_usd
 
 
 # =============================================================================
@@ -94,9 +94,8 @@ def _with_state_lock(fn):
     """Decorator to ensure thread-safe access to _STATE.
     
     FER3ON ARCHITECTURE FIX #4: Race Condition Prevention
-    Multiple strategies (SMC, SCALP, SWING, MICRO) may call evaluate_risk()
-    and record_trade_* simultaneously, causing _STATE.open_trades to become
-    inconsistent. This lock serializes all state modifications.
+    Concurrent risk checks and trade updates could otherwise leave
+    _STATE.open_trades inconsistent. This lock serializes state modifications.
     """
     def wrapper(*args, **kwargs):
         with _STATE_LOCK:
@@ -155,7 +154,7 @@ class RiskDecision:
     # المئوية بس، من غير أي معرفة بمسافة الـ SL الحقيقية. مش اللوت اللي فعليًا
     # بيتداول بيه. اللوت الحقيقي بييجي حصريًا من core/risk_manager.py::
     # calculate_smart_lot() (اللي بياخد sl_dist وquality_score وexec_grade
-    # وغيرهم) وده اللي بيتبعت فعليًا لأمر التداول في main.py/strategy_runners.py.
+    # وغيرهم) وده اللي بيتبعت فعليًا لأمر التداول في main.py.
     final_lot_estimate: float = 0.0
     final_risk_percent: float = 0.0
     rejection_reason: Optional[str] = None
@@ -178,14 +177,14 @@ class RiskDecision:
 # =============================================================================
 
 def determine_base_risk_percent(strategy: str) -> float:
-    """Per-strategy base risk percent (V3.5 unified)."""
+    """Base risk percent for the currently supported entry strategies."""
     s = (strategy or "UNKNOWN").upper()
     return {
-        "SCALP": BASE_RISK_SCALP,
         "DAILY": BASE_RISK_DAILY,
-        "SWING": BASE_RISK_SWING,
         "SMC":   BASE_RISK_SMC,
-        "MICRO": BASE_RISK_MICRO,
+        "IMPULSE_RETEST": BASE_RISK_IMPULSE_RETEST,
+        "TSM": BASE_RISK_TSM,
+        "FER3ON_PLUS4": BASE_RISK_FER3ON_PLUS4,
     }.get(s, RISK_PER_TRADE_PERCENT)
 
 
@@ -220,6 +219,8 @@ def _daily_reset_if_needed() -> None:
         _STATE.daily_loss_amount = 0.0
         _STATE.daily_pnl = 0.0
         _STATE.drawdown_peak_pnl = 0.0
+        if _STATE.current_equity > 0:
+            _STATE.day_start_balance = _STATE.current_equity
         _STATE.last_reset_day = _now_utc_str()
 
 
@@ -237,7 +238,7 @@ def evaluate_risk(
     THREAD-SAFE: Uses _STATE_LOCK to serialize access.
 
     Inputs:
-      - strategy:        SCALP | DAILY | SWING | SMC | MICRO | UNKNOWN
+      - strategy:        DAILY | SMC | UNKNOWN
       - direction:       BUY | SELL (decided by strategy + unified_decision, NOT Authority)
       - requested_risk_percent: requested per-trade risk %
       - ml_advice_boost:    ±points within ±ML_BOOST_MAX_POINTS already (caller enforces this)
@@ -277,15 +278,37 @@ def _evaluate_risk_impl(
     direction = (direction or "NONE").upper()
     meta = dict(candidate_meta or {})
 
+    try:
+        daily_status = get_daily_loss_status(
+            symbol=str(meta.get("symbol") or "XAUUSD")
+        )
+    except Exception as exc:
+        decision.rejection_reason = "DAILY_PNL_UNAVAILABLE"
+        decision.notes.append(f"daily_pnl_source={exc}")
+        decision.portfolio_snapshot = _snapshot()
+        print(f"🛑 DAILY_LOSS_GUARD_BLOCK | MT5 daily PnL unavailable: {exc}")
+        return decision
+
+    _STATE.daily_pnl = float(daily_status["daily_pnl"])
+    _STATE.daily_loss_amount = float(daily_status["daily_loss"])
+    _STATE.day_start_balance = float(daily_status["day_start_balance"])
+    daily_loss_limit_amount = float(daily_status["daily_loss_limit_usd"])
+    if _STATE.daily_loss_amount >= daily_loss_limit_amount:
+        _STATE.emergency_stop = True
+        _STATE.emergency_reason = "DAILY_LOSS_LIMIT"
+
     # -------- Hard-stop / emergency -----------------------------------------
     if _STATE.emergency_stop:
         decision.notes.append(f"EMERGENCY_STOP_ACTIVE:{_STATE.emergency_reason}")
-        decision.rejection_reason = f"EMERGENCY_STOP:{_STATE.emergency_reason or 'UNKNOWN'}"
+        decision.rejection_reason = (
+            "DAILY_LOSS_LIMIT_HIT"
+            if _STATE.emergency_reason == "DAILY_LOSS_LIMIT"
+            else f"EMERGENCY_STOP:{_STATE.emergency_reason or 'UNKNOWN'}"
+        )
         decision.portfolio_snapshot = _snapshot()
         return decision
 
     # -------- Daily loss limit -----------------------------------------------
-    daily_loss_limit_amount = _STATE.day_start_balance * (HARD_RISK_DAILY_LOSS_PERCENT / 100.0)
     if _STATE.daily_loss_amount >= daily_loss_limit_amount:
         decision.rejection_reason = "DAILY_LOSS_LIMIT_HIT"
         decision.notes.append(
@@ -365,12 +388,13 @@ def _evaluate_risk_impl(
 
     # -------- Total exposure cap --------------------------------------------
     current_exp = compute_current_exposure()
-    if current_exp + base_risk > MAX_RISK_TOTAL:
-        headroom = max(0.0, MAX_RISK_TOTAL - current_exp)
+    if current_exp + base_risk > MAX_TOTAL_OPEN_RISK_PERCENT:
+        headroom = max(0.0, MAX_TOTAL_OPEN_RISK_PERCENT - current_exp)
         if headroom <= 0:
             decision.rejection_reason = "EXPOSURE_LIMIT_HIT"
             decision.notes.append(
-                f"exp_used={current_exp:.3f}+req={base_risk:.3f}>max={MAX_RISK_TOTAL:.3f}"
+                f"exp_used={current_exp:.3f}+req={base_risk:.3f}>"
+                f"max={MAX_TOTAL_OPEN_RISK_PERCENT:.3f}"
             )
             decision.portfolio_snapshot = _snapshot()
             return decision
@@ -490,8 +514,7 @@ def _record_trade_close_impl(ticket: int, profit: float) -> None:
     p = _safe_float(profit)
     _STATE.daily_pnl += p
     _STATE.weekly_pnl += p  # simple continual weekly tracking
-    if p < 0:
-        _STATE.daily_loss_amount += abs(p)
+    _STATE.daily_loss_amount = max(0.0, -_STATE.daily_pnl)
     if _STATE.daily_pnl > _STATE.drawdown_peak_pnl:
         _STATE.drawdown_peak_pnl = _STATE.daily_pnl
 
@@ -501,7 +524,9 @@ def _record_trade_close_impl(ticket: int, profit: float) -> None:
     _STATE.history.append(closed_payload)
 
     # Trigger daily emergency if limit reached
-    daily_loss_limit_amount = _STATE.day_start_balance * (HARD_RISK_DAILY_LOSS_PERCENT / 100.0)
+    daily_loss_limit_amount = daily_loss_limit_usd(
+        _STATE.day_start_balance or _STATE.current_equity
+    )
     if _STATE.daily_loss_amount >= daily_loss_limit_amount and not _STATE.emergency_stop:
         _STATE.emergency_stop = True
         _STATE.emergency_reason = "DAILY_LOSS_LIMIT"
@@ -532,8 +557,7 @@ def _record_trade_partial_close_impl(ticket: int, volume_closed: float, profit: 
     p = _safe_float(profit)
     _STATE.daily_pnl += p
     _STATE.weekly_pnl += p
-    if p < 0:
-        _STATE.daily_loss_amount += abs(p)
+    _STATE.daily_loss_amount = max(0.0, -_STATE.daily_pnl)
     if _STATE.daily_pnl > _STATE.drawdown_peak_pnl:
         _STATE.drawdown_peak_pnl = _STATE.daily_pnl
 
@@ -553,8 +577,7 @@ def _record_trade_partial_close_impl(ticket: int, volume_closed: float, profit: 
 # DATA-INTEGRITY FIX: this used to be prune-only -- it removed stale
 # entries but never added a live position missing from open_trades. Since
 # _STATE.open_trades is in-memory only, every process restart reset it to
-# empty. Confirmed live: 20 positions (10 SMC + 10 MICRO) accumulated open
-# simultaneously over 4 days, spanning multiple bot restarts, even though
+# empty. Live positions had accumulated over multiple bot restarts, even though
 # PER_STRATEGY_MAX_OPEN_HIT is supposed to cap each strategy at 1 concurrent
 # position -- because each restart's cap check started counting from 0
 # regardless of what was actually still open on the broker. Now also
@@ -645,9 +668,10 @@ def _snapshot() -> Dict[str, Any]:
         "max_open": MAX_OPEN_TRADES,
         "max_open_per_strategy": dict(PER_STRATEGY_MAX_OPEN_LIMITS),
         "max_open_per_symbol_direction": MAX_OPEN_PER_SYMBOL_DIRECTION,
-        "max_daily_loss_amount": round(
-            _STATE.day_start_balance * (HARD_RISK_DAILY_LOSS_PERCENT / 100.0), 2
+        "max_daily_loss_amount": daily_loss_limit_usd(
+            _STATE.day_start_balance or _STATE.current_equity
         ),
+        "max_total_open_risk_percent": MAX_TOTAL_OPEN_RISK_PERCENT,
         "v3_5_phase": "phase_1_stabilization",
     }
 

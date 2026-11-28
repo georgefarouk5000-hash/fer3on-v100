@@ -28,8 +28,7 @@ from core.decision_contracts import SignalSnapshot
 
 class UnifiedStrategyBridge:
     """
-    Unified bridge for ALL strategies (SMC, SCALP, MICRO, DAILY).
-    Converts any strategy's dict format to SignalSnapshot.
+    Converts strategy dictionaries to SignalSnapshot contracts.
     
     Usage in main.py (Phase 1E):
     ┌──────────────────────────────────────────────────────────┐
@@ -39,17 +38,6 @@ class UnifiedStrategyBridge:
     │ smc_snapshot = bridge.from_dict_snapshot(               │
     │     dict_snapshot=smc_dict, strategy='SMC')            │
     │                                                          │
-    │ # For SCALP:                                            │
-    │ scalp_snapshot = bridge.from_dict_snapshot(            │
-    │     dict_snapshot=scalp_result, strategy='SCALP')      │
-    │                                                          │
-    │ # For MICRO:                                            │
-    │ micro_snapshot = bridge.from_dict_snapshot(            │
-    │     dict_snapshot=micro_result, strategy='MICRO')      │
-    │                                                          │
-    │ # For DAILY (SWING):                                   │
-    │ daily_snapshot = bridge.from_dict_snapshot(            │
-    │     dict_snapshot=swing_result, strategy='DAILY')      │
     └──────────────────────────────────────────────────────────┘
     """
     
@@ -63,13 +51,11 @@ class UnifiedStrategyBridge:
         strategy: str = "SMC",
     ) -> Optional[SignalSnapshot]:
         """
-        Convert dict snapshot from ANY strategy to SignalSnapshot.
-        
-        Supports: SMC, SCALP, MICRO, DAILY
+        Convert a strategy snapshot dictionary to SignalSnapshot.
         
         Args:
-            dict_snapshot: Full dict from strategy (check_live_opportunity, run_scalp_cycle, etc)
-            strategy: Strategy name (SMC/MICRO/SCALP/DAILY)
+            dict_snapshot: Full dict from the strategy's signal evaluation.
+            strategy: Strategy name.
         
         Returns:
             SignalSnapshot or None if conversion failed
@@ -163,115 +149,6 @@ def _integrate_snapshot_bridge_into_check_live_opportunity(
     
     # Original dict is unchanged
     return original_snapshot, sig_snapshot
-
-
-class StrategyRunnerBridge:
-    """
-    Phase 1E: Bridge for SCALP/MICRO/SWING runners
-    
-    Converts runner results (minimal dicts) to SignalSnapshot for unification.
-    Used when runners execute trades (already decided and executed).
-    This is for logging/tracing only - doesn't affect execution.
-    """
-    
-    def from_runner_result(
-        self,
-        runner_result: Dict[str, Any],
-        strategy: str,
-        signal: str,
-        quality_score: float = 50.0,
-        atr: float = 0.0,
-        session: str = "UNKNOWN",
-        market_regime: str = "UNKNOWN",
-    ) -> Optional[SignalSnapshot]:
-        """
-        Convert runner result to SignalSnapshot (Phase 1E).
-        
-        Args:
-            runner_result: Dict from run_scalp_cycle(), etc.
-            strategy: SCALP, MICRO, SWING, DAILY
-            signal: BUY or SELL
-            quality_score: Quality metric (0-100)
-            atr: ATR value
-            session: Session name
-            market_regime: Market regime
-        
-        Returns:
-            SignalSnapshot or None if conversion failed
-        """
-        
-        try:
-            # Build minimal signal dict from runner results
-            signal_dict = {
-                "signal_id": None,  # Will auto-generate
-                "direction": signal,
-                "entry_price": None,  # Runner doesn't have this yet
-                "signal_time": None,  # Will auto-generate
-                "regime": market_regime,
-                "session": session,
-                "confidence": quality_score,
-                "quality": quality_score,
-                "atr": atr,
-                "execution_grade": "B",  # Default for SCALP/MICRO runners
-                "structure": {},
-                "liquidity": {},
-                "raw_signal_reason": "RUNNER",
-                "mtf_alignment": 0,
-            }
-            
-            # Convert to SignalSnapshot
-            snapshot = dict_to_signal_snapshot(signal_dict, strategy)
-            
-            # Validate
-            is_valid, reason = validate_signal_snapshot(snapshot)
-            if not is_valid:
-                return None
-            
-            return snapshot
-            
-        except Exception:
-            return None
-
-
-def create_runner_signal_snapshot(
-    strategy: str,
-    signal: str,
-    quality_score: float,
-    atr: float,
-    session: str = "UNKNOWN",
-    market_regime: str = "UNKNOWN",
-) -> Optional[SignalSnapshot]:
-    """
-    Convenience function for Phase 1E: Convert runner signal data to SignalSnapshot.
-    
-    Usage in main.py after run_scalp_cycle(), run_micro_cycle(), etc.:
-    ┌──────────────────────────────────────────────────────────┐
-    │ result = run_scalp_cycle(...)                           │
-    │                                                          │
-    │ if result.get('opened'):                               │
-    │     sig_snapshot = create_runner_signal_snapshot(      │
-    │         strategy='SCALP',                              │
-    │         signal=<signal from runner>,                    │
-    │         quality_score=<quality>,                        │
-    │         atr=<atr>,                                      │
-    │         session=snapshot.get('session'),               │
-    │         market_regime=snapshot.get('market_regime')    │
-    │     )                                                   │
-    │     if sig_snapshot:                                   │
-    │         print(f"Signal ID: {sig_snapshot.signal_id}")  │
-    └──────────────────────────────────────────────────────────┘
-    """
-    
-    bridge = StrategyRunnerBridge()
-    return bridge.from_runner_result(
-        runner_result={},
-        strategy=strategy,
-        signal=signal,
-        quality_score=quality_score,
-        atr=atr,
-        session=session,
-        market_regime=market_regime,
-    )
 
 
 if __name__ == "__main__":

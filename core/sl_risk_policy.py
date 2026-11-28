@@ -10,11 +10,8 @@ MIN_EFFECTIVE_SL = 3.0
 
 STRATEGY_SL_CAPS = {
     "SMC": 15.0,
-    "SWING": 15.0,
     "DAILY": 15.0,
     "MANUAL": 12.0,
-    "SCALP": 10.0,
-    "MICRO": 8.0,
 }
 
 REGIME_SL_MODIFIERS = {

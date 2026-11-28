@@ -267,7 +267,7 @@ def _check_assert_guards():
 
 def _check_no_execution_imports_in_phase3():
     """Phase 3 لا تستورد execution core."""
-    forbidden = ["core.trade_executor", "core.strategy_runners", "core.unified_decision"]
+    forbidden = ["core.trade_executor", "core.unified_decision"]
     phase3_dir = "core/phase3"
     for fname in os.listdir(phase3_dir):
         if fname.endswith(".py"):

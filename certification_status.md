@@ -1,38 +1,38 @@
 # Certification Status
 
-- Total closed trades: **130**
-- Bot trades: **129**
-- Manual trades: **1**
+- Total closed trades: **46**
+- Bot trades: **41**
+- Manual trades: **5**
 
 ## Bot performance
 
-- Win Rate: **44.96%**
-- Profit Factor: **0.717**
-- Max Drawdown: **401.36**
-- Expectancy: **-1.973**
-- Recovery Factor: **-0.634**
-- Sharpe Ratio: **-0.127**
-- Net Profit: **-254.49**
+- Win Rate: **43.9%**
+- Profit Factor: **1.394**
+- Max Drawdown: **212.83**
+- Expectancy: **5.965**
+- Recovery Factor: **1.149**
+- Sharpe Ratio: **0.135**
+- Net Profit: **244.58**
 
 ## Account total
 
-- Win Rate: **44.62%**
-- Profit Factor: **0.66**
-- Max Drawdown: **478.28**
-- Expectancy: **-2.549**
-- Recovery Factor: **-0.693**
-- Sharpe Ratio: **-0.152**
-- Net Profit: **-331.41**
+- Win Rate: **45.65%**
+- Profit Factor: **1.356**
+- Max Drawdown: **212.83**
+- Expectancy: **6.281**
+- Recovery Factor: **1.358**
+- Sharpe Ratio: **0.118**
+- Net Profit: **288.93**
 
 ## Your manual trades only
 
-- Win Rate: **0.0%**
-- Profit Factor: **0.0**
-- Max Drawdown: **76.92**
-- Expectancy: **-76.92**
-- Recovery Factor: **-1.0**
-- Sharpe Ratio: **0.0**
-- Net Profit: **-76.92**
+- Win Rate: **60.0%**
+- Profit Factor: **1.231**
+- Max Drawdown: **101.95**
+- Expectancy: **8.87**
+- Recovery Factor: **0.435**
+- Sharpe Ratio: **0.08**
+- Net Profit: **44.35**
 
 ## Levels
 
@@ -40,22 +40,22 @@
 
 ### 100 Trade Certification
 
-- Progress: **100 / 100** (100.0%)
-- Completed: **YES**
-- Win Rate: **46.0%**
-- Profit Factor: **0.703**
-- Max Drawdown: **368.34**
-- Expectancy: **-2.305**
-- Recovery Factor: **-0.626**
-- Sharpe Ratio: **-0.135**
+- Progress: **41 / 100** (41.0%)
+- Completed: **NO**
+- Win Rate: **43.9%**
+- Profit Factor: **1.394**
+- Max Drawdown: **212.83**
+- Expectancy: **5.965**
+- Recovery Factor: **1.149**
+- Sharpe Ratio: **0.135**
 
 ### 200 Trade Certification
 
-- Progress: **129 / 200** (64.5%)
+- Progress: **41 / 200** (20.5%)
 - Completed: **NO**
-- Win Rate: **44.96%**
-- Profit Factor: **0.717**
-- Max Drawdown: **401.36**
-- Expectancy: **-1.973**
-- Recovery Factor: **-0.634**
-- Sharpe Ratio: **-0.127**
+- Win Rate: **43.9%**
+- Profit Factor: **1.394**
+- Max Drawdown: **212.83**
+- Expectancy: **5.965**
+- Recovery Factor: **1.149**
+- Sharpe Ratio: **0.135**

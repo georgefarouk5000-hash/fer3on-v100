@@ -60,11 +60,10 @@ def main() -> int:
     run_check("telegram_bot", lambda: __import__("core.telegram_bot", fromlist=["send_telegram_message"]))
 
     print("\n[ STRATEGIES ]")
-    run_check("scalping_engine", lambda: __import__("core.scalping_engine", fromlist=["get_scalping_signal"]))
-    run_check("swing_engine", lambda: __import__("core.swing_engine", fromlist=["get_swing_signal"]))
+
     run_check("smart_money", lambda: __import__("core.smart_money", fromlist=["get_smc_signal"]))
     run_check("daily.signal", lambda: __import__("core.daily.signal", fromlist=["get_daily_signal"]))
-    run_check("scalp.trailing", lambda: __import__("core.scalp.trailing", fromlist=["update_scalp_trailing"]))
+    run_check("position.trailing", lambda: __import__("core.position_trailing", fromlist=["update_position_trailing"]))
     run_check("multi_timeframe", lambda: __import__("core.multi_timeframe", fromlist=["get_mtf_consensus"]))
 
     print("\n[ BRAIN ]")

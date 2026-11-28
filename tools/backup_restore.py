@@ -1,17 +1,34 @@
 import shutil
+import hashlib
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable, List, Optional
 
 
+def _backup_names(paths: Iterable[Path]) -> dict[str, str]:
+    sources = [Path(path) for path in paths]
+    name_counts: dict[str, int] = {}
+    for source in sources:
+        name_counts[source.name] = name_counts.get(source.name, 0) + 1
+    return {
+        str(source): (
+            f"{hashlib.sha256(str(source.resolve()).encode('utf-8')).hexdigest()[:12]}__{source.name}"
+            if name_counts[source.name] > 1
+            else source.name
+        )
+        for source in sources
+    }
+
+
 def backup_paths(paths: Iterable[Path], backup_dir: Path) -> List[Path]:
+    sources = [Path(path) for path in paths]
+    backup_names = _backup_names(sources)
     backup_dir.mkdir(parents=True, exist_ok=True)
     copied: List[Path] = []
-    for path in paths:
-        source = Path(path)
+    for source in sources:
         if not source.exists():
             continue
-        target = backup_dir / source.name
+        target = backup_dir / backup_names[str(source)]
         if source.is_dir():
             shutil.copytree(source, target, dirs_exist_ok=True)
         else:
@@ -21,14 +38,17 @@ def backup_paths(paths: Iterable[Path], backup_dir: Path) -> List[Path]:
 
 
 def restore_paths(paths: Iterable[Path], backup_dir: Path, restore_dir: Path) -> List[Path]:
+    sources = [Path(path) for path in paths]
+    backup_names = _backup_names(sources)
     restore_dir.mkdir(parents=True, exist_ok=True)
     restored: List[Path] = []
-    for path in paths:
-        source = Path(path)
-        backup_path = backup_dir / source.name
+    for source in sources:
+        backup_path = backup_dir / backup_names[str(source)]
         if not backup_path.exists():
             continue
-        target = restore_dir / source.name
+        target = restore_dir / backup_names[str(source)]
+        if target.exists() and target.is_dir() != backup_path.is_dir():
+            raise ValueError(f"Restore target type conflicts with backup: {target}")
         if backup_path.is_dir():
             shutil.copytree(backup_path, target, dirs_exist_ok=True)
         else:

@@ -1,4 +1,4 @@
-# FER3ON-AI-V2 Project Structure
+# FER3ON-V100 Project Structure
 
 ## Root layout
 - runtime/ — runtime state, logs, and operational artifacts

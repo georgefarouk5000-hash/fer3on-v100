@@ -47,9 +47,9 @@ def analyze_recovery_context(
         risk_modifier = 0.4
         explanation = "Liquidity trap detected; micro re-entry only"
     elif failure_type == "TIMING_MISMATCH":
-        action = "SCALP_REENTRY"
+        action = "REDUCED_SIZE_REENTRY"
         risk_modifier = 0.55
-        explanation = "Timing quality weak; use controlled scalp re-entry"
+        explanation = "Timing quality weak; use a controlled reduced-size re-entry"
     elif failure_type == "VOLATILITY_MISMATCH":
         action = "REDUCE_AGGRESSION"
         risk_modifier = 0.35

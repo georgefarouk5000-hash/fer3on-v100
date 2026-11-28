@@ -15,10 +15,10 @@ Architecture:
   ↓
   
   Regime Combination → Strategy Selection:
-    - Trending + High Vol + Expanding → Use SCALP (quick profits)
-    - Ranging + Low Vol + Contracting → Use SWING (mean reversion)
+    - Trending + strong trend → Use DAILY
+    - Ranging + Low Vol + Contracting → Use SMC
     - Breakout + Expanding Volume → Use DAILY (trend following)
-    - Choppy + Medium Vol → Use MICRO (precise entry/exit)
+    - Choppy + Medium Vol → Use SMC with reduced sizing
 
 Data Flow:
   rates data (OHLCV)
@@ -34,7 +34,7 @@ Data Flow:
 Key Outputs:
   - primary_regime: الـ regime الأساسي
   - regime_strength: قوة الـ regime (0-1)
-  - recommended_strategy: SCALP/SWING/DAILY/MICRO
+  - recommended_strategy: SMC or DAILY
   - confidence_score: ثقة التوصية
   - suggested_parameters: معاملات الاستراتيجية المقترحة
 """
@@ -324,11 +324,11 @@ class MultiDimensionalRegimeAnalyzer:
                 strategy = 'DAILY'  # Short-term trend following
                 confidence = 0.8
             else:
-                strategy = 'SCALP'  # Quick profits in trending
+                strategy = 'SMC'
                 confidence = 0.6
         
         elif regime == 'RANGING':
-            strategy = 'SWING'  # Mean reversion
+            strategy = 'SMC'
             confidence = 0.7
         
         elif regime == 'BREAKOUT':
@@ -336,7 +336,7 @@ class MultiDimensionalRegimeAnalyzer:
             confidence = 0.75
         
         elif regime == 'VOLATILE':
-            strategy = 'MICRO'  # Precise entries
+            strategy = 'SMC'
             confidence = 0.65
         
         else:

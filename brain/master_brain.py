@@ -40,23 +40,11 @@ from core.outcome_learning import get_replay_memory, get_probability_distributio
 # =========================================
 
 REGIME_STRATEGY_FIT = {
-    "SCALP": {
-        "TRENDING": 1.00,
-        "RANGING": 0.72,
-        "VOLATILE": 0.42,
-        "CRISIS": 0.00,
-    },
     "DAILY": {
         "TRENDING": 1.18,
         "RANGING": 0.62,
         "VOLATILE": 0.58,
         "CRISIS": 0.30,
-    },
-    "SWING": {
-        "TRENDING": 1.10,
-        "RANGING": 0.82,
-        "VOLATILE": 0.50,
-        "CRISIS": 0.00,
     },
     "SMC": {
         "TRENDING": 1.02,
@@ -94,15 +82,6 @@ STRATEGY_SCORE_WEIGHTS = {
         "alignment": 0.10,
         "entry": 0.28,
     },
-    "SCALP": {
-        "master": 0.24,
-        "session": 0.12,
-        "dna": 0.08,
-        "regime": 0.12,
-        "signal": 0.14,
-        "alignment": 0.14,
-        "entry": 0.16,
-    },
     "DAILY": {
         "master": 0.34,
         "session": 0.14,
@@ -111,15 +90,6 @@ STRATEGY_SCORE_WEIGHTS = {
         "signal": 0.08,
         "alignment": 0.14,
         "entry": 0.00,
-    },
-    "SWING": {
-        "master": 0.30,
-        "session": 0.12,
-        "dna": 0.12,
-        "regime": 0.16,
-        "signal": 0.10,
-        "alignment": 0.16,
-        "entry": 0.04,
     },
 }
 
@@ -163,21 +133,15 @@ def _calc_signal_quality(strategy, smc_strength, entry_grade):
     if strategy == "SMC":
         base = 35 + min(max(float(smc_strength or 0), 0), 9) * 6.5
         base = (base * 0.42) + (ENTRY_GRADE_SCORE.get(grade, 40) * 0.58)
-    elif strategy == "SCALP":
-        base = 48 + min(max(float(smc_strength or 0), 0), 9) * 4.2
-        if grade != "NONE":
-            base = (base * 0.68) + (ENTRY_GRADE_SCORE.get(grade, 40) * 0.32)
     elif strategy == "DAILY":
         base = 62
-    elif strategy == "SWING":
-        base = 58
 
     return max(0, min(100, round(base, 2)))
 
 
 
 def _calc_entry_score(strategy, entry_grade):
-    if strategy not in ("SMC", "SCALP"):
+    if strategy != "SMC":
         return 50
     return ENTRY_GRADE_SCORE.get(_safe_grade(entry_grade), 40)
 
@@ -187,7 +151,7 @@ def _apply_penalties(strategy, market_regime, session_score, smc_strength, daily
     penalties = []
     penalty_total = 0
 
-    if strategy in ("SCALP", "SMC") and daily_bias not in ("NONE", None) and signal != daily_bias:
+    if strategy == "SMC" and daily_bias not in ("NONE", None) and signal != daily_bias:
         penalties.append("DAILY_BIAS_CONFLICT")
         penalty_total += abs(SOFT_PENALTIES["DAILY_BIAS_CONFLICT"])
 
@@ -195,11 +159,11 @@ def _apply_penalties(strategy, market_regime, session_score, smc_strength, daily
         penalties.append("OFF_SESSION")
         penalty_total += abs(SOFT_PENALTIES["OFF_SESSION"])
 
-    if strategy in ("SMC", "SCALP") and float(smc_strength or 0) < 2:
+    if strategy == "SMC" and float(smc_strength or 0) < 2:
         penalties.append("WEAK_SMC")
         penalty_total += abs(SOFT_PENALTIES["WEAK_SMC"])
 
-    if market_regime == "VOLATILE" and strategy in ("SCALP", "SWING"):
+    if market_regime == "VOLATILE":
         penalties.append("VOLATILE_LIGHT")
         penalty_total += abs(SOFT_PENALTIES["VOLATILE_LIGHT"])
 
@@ -390,7 +354,7 @@ def master_brain_decide(
     V5.7:
       - SMC grade تم تحويلها إلى score band حقيقي
       - الخصومات القصوى لا تتجاوز 15 نقطة
-      - SMC/SCALP فقط يستفيدان فعلاً من Entry Grade
+      - SMC uses the Entry Grade score directly
       - إعادة وزن القرار لتقليل ظلم SMC عند وجود B+ أو أعلى
     """
 
@@ -406,6 +370,8 @@ def master_brain_decide(
     ranked = []
 
     for strategy, signal in available_signals.items():
+        if strategy not in STRATEGY_SCORE_WEIGHTS:
+            continue
         if signal == "NONE":
             continue
 
@@ -424,7 +390,7 @@ def master_brain_decide(
             session=session,
             market_regime=market_regime,
             quality_score=signal_quality,
-            exec_grade=entry_grade if strategy in ("SMC", "SCALP") else "B",
+            exec_grade=entry_grade if strategy == "SMC" else "B",
         )
         probabilities = get_probability_distribution(
             signal=signal,
@@ -516,7 +482,7 @@ def master_brain_decide(
     ranked.sort(
         key=lambda x: (
             x["score"],
-            x["entry_score"] if x["strategy"] in ("SMC", "SCALP") else 0,
+            x["entry_score"] if x["strategy"] == "SMC" else 0,
             x["alignment_score"],
         ),
         reverse=True,

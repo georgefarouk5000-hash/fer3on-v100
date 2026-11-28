@@ -19,7 +19,6 @@ from core.settings import (
     BIAS_HARD_FOR,
     BIAS_ELEVATED_PENALTY_FOR,
     MAX_RISK_TOTAL,
-    BASE_RISK_MICRO,
     TESTING_MODE,
 )
 from core.test_mode_manager import can_allocate as test_mode_can_allocate
@@ -153,8 +152,6 @@ def _hard_block_check(ctx: DecisionContext) -> Optional[str]:
         return 'MARKET_UNSAFE'
     if ctx.news_pause:
         return 'NEWS_PAUSE'
-    if ctx.crisis_active and ctx.strategy in ('SCALP', 'SWING'):
-        return 'CRISIS_FREEZE'
     if ctx.risk_limits_hit:
         return 'RISK_LIMITS_HIT'
     if ctx.cooldown_active:
@@ -196,7 +193,7 @@ def _counter_trend_reversal_ok(ctx: DecisionContext) -> bool:
     if not bias_conflict:
         return False
     strategy = (ctx.strategy or '').upper()
-    if strategy not in ('SCALP', 'MICRO', 'SMC'):
+    if strategy != 'SMC':
         return False
     smc_score_ok = float(ctx.smc_strength or 0) >= 5.0
     liquidity_sweep_ok = float(ctx.sweep_probability or 0) >= 50.0
@@ -415,7 +412,7 @@ def _smart_entry_classification(ctx: DecisionContext, adjusted: float, dynamic_t
     liquidity = float(getattr(ctx, 'liquidity_alignment', 0.0) or 0.0)
     structure = float(getattr(ctx, 'structure_quality', 0.0) or 0.0)
 
-    if structure_strength >= 80.0 and ctx.strategy in {'SWING', 'DAILY'} and ctx.signal in {'BUY', 'SELL'}:
+    if structure_strength >= 80.0 and ctx.strategy == 'DAILY' and ctx.signal in {'BUY', 'SELL'}:
         if adjusted >= dynamic_threshold + 6.0:
             return 'FULL_ENTRY'
         if adjusted >= max(45.0, dynamic_threshold - 2.0):
@@ -485,7 +482,7 @@ def calculate_dynamic_penalties(ctx: DecisionContext, composite: float) -> Dict[
             bonuses['BIAS_ALIGNED'] = +3.0
 
     # SMC strength soft
-    if strat in ('SCALP', 'SMC'):
+    if strat == 'SMC':
         if ctx.smc_strength >= 6:
             bonuses['SMC_STRONG'] = +5.0
         elif ctx.smc_strength >= 3:
@@ -744,7 +741,7 @@ def unified_decide(ctx: DecisionContext) -> DecisionResult:
     res = _resolve_decision(adjusted, ctx)
     result.decision = res['decision']
     result.size_mode = res['size_mode']
-    result.risk_multiplier = min(res['risk_multiplier'], MAX_RISK_TOTAL / max(BASE_RISK_MICRO, 0.1))
+    result.risk_multiplier = res['risk_multiplier']
     result.composite_score = adjusted
     result.reasons.append(res['reason'])
     if res.get('classification'):

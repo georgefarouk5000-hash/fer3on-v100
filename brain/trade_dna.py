@@ -22,6 +22,7 @@ except Exception:
 
 DNA_FILE = "data/trade_dna.json"
 DNA_V2 = "data/trade_dna_v2.json"
+ML_FEATURE_SCHEMA_VERSION = 2
 
 
 def initialize_trade_dna():
@@ -313,7 +314,17 @@ def get_ml_features(record):
     regime_map = {"TRENDING": 1, "RANGING": 2, "VOLATILE": 3, "CRISIS": 4, "UNKNOWN": 0}
     session_map = {"LONDON": 1, "NEWYORK": 2, "ASIA": 3, "OVERLAP": 4, "OFF_HOURS": 0}
     signal_map = {"BUY": 1, "SELL": -1, "NONE": 0}
-    choch_map = {"CHOCH_BULLISH": 2, "CHOCH_BEARISH": -2, "NONE": 0}
+    choch_map = {
+        "CHOCH_BULLISH": 2,
+        "CHOCH_BEARISH": -2,
+        "BULLISH_STRUCTURE": 2,
+        "TRANSITION_BULLISH": 1,
+        "BEARISH_STRUCTURE": -2,
+        "TRANSITION_BEARISH": -1,
+        "RANGING": 0,
+        "UNKNOWN": 0,
+        "NONE": 0,
+    }
     exec_map = {"ELITE": 5, "A+": 4, "A": 3, "B": 2, "C": 1, "REJECT": 0}
     strat_map = {"SCALP": 1, "DAILY": 2, "SWING": 3, "SMC": 4}
 
@@ -335,11 +346,12 @@ def get_ml_features(record):
         float(record.get("hour", 0)),
         float(record.get("dist_pdh", 0)),
         float(record.get("dist_pdl", 0)),
-        float(record.get("composite_score", 0)),
-        float(record.get("risk_percent", 0)),
-        float(record.get("duration_minutes", 0)),
-        float(record.get("execution_latency_ms", 0)),
-        float(record.get("slippage_pts", 0)),
+        # These are post-entry/outcome values or unavailable in live inference.
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
     ]
 
 

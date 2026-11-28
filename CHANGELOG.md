@@ -1,11 +1,34 @@
-# FER3ON-AI-V3.5 — CHANGELOG
+# FER3ON-V100 — CHANGELOG
 
 > This is the single canonical changelog for the project root (per the
 > repo cleanup: root previously had two changelogs plus 20+ scattered
 > status reports). For the full historical changelog with per-item IDs
 > (`[SLTP-1]`, `[EXPOSURE-1]`, etc. — still cited throughout inline code
-> comments), see `docs/history/FER3ON_FINAL_CHANGELOG.md`. Other archived
-> point-in-time status reports live under `docs/history/` as well.
+> comments), see `docs/history/FER3ON_FINAL_CHANGELOG.md`. Obsolete
+> point-in-time status and implementation reports have been removed.
+
+## [Unreleased] — Trade Audit and Protected Stops
+
+* Label confirmed swing pivots (HH/HL/LH/LL) and record the selected
+  protected swing, stop buffer, and selection/fallback reason.
+* Correlate a decision, each MT5 send attempt, the execution result, and
+  partial/final closes with one persisted decision ID.
+* Record entry reasons and confirmed conditions (including BOS, CHOCH, FVG,
+  order blocks, sweeps, and retests) with each opened trade; use existing
+  shadow and Truth Layer analytics to compare actual and rejected setups.
+* Inventory shadow-mode systems in one machine-readable and Markdown report.
+  Require a review after 100 resolved outcomes and a human promote-to-demo or
+  remove/redesign decision after 200; report generation never changes live
+  settings.
+* Use one stable closed-bar candidate ID across shadow evaluators and actual
+  trade attribution; exclude legacy heartbeat IDs and repeated rows from sample
+  counts.
+* Resolve hypothetical pullback-entry and alternate-exit outcomes from candle
+  history with conservative same-bar stop/target handling, and compare them
+  with cost-complete closed-trade P&L when correlation is available.
+* Aggregate position P&L across opening and closing deals, including
+  commission, swap, and fees; apply final win/loss outcomes once per position.
+* Preserve the existing $100 daily-loss guard, MT5 validation, and SL/risk caps.
 
 ## [3.5.0] — PHASE-1 PROFESSIONAL STABILIZATION
 

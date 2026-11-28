@@ -10,6 +10,8 @@ from core.utils import (
 # =========================================
 
 def trend_direction(rates):
+    if rates is None or len(rates) < 50:
+        return "NONE"
 
     closes = [
 
@@ -40,6 +42,8 @@ def trend_direction(rates):
 # =========================================
 
 def candle_signal(rates):
+    if rates is None or len(rates) < 1:
+        return "NONE"
 
     last = rates[-1]
 
@@ -52,12 +56,11 @@ def candle_signal(rates):
     )
 
     candle_range = (
-
         last['high']
-
         - last['low']
-
     )
+    if candle_range <= 0:
+        return "NONE"
 
     if (
 
@@ -86,84 +89,37 @@ def candle_signal(rates):
 # DAILY SIGNAL
 # =========================================
 
+def daily_setup_from_rates(daily_rates, h4_rates):
+    """Return aligned D1 trend/H4 candle signals using closed bars only."""
+    if daily_rates is None or len(daily_rates) < 51:
+        return "NONE", "NONE"
+    if h4_rates is None or len(h4_rates) < 2:
+        return "NONE", "NONE"
+
+    daily_bias = trend_direction(daily_rates[:-1])
+    h4_signal = candle_signal(h4_rates[:-1])
+    if daily_bias in {"BUY", "SELL"} and h4_signal == daily_bias:
+        return daily_bias, daily_bias
+    return "NONE", daily_bias
+
+
+def get_daily_setup(symbol):
+    if not MT5_AVAILABLE or mt5 is None:
+        return "NONE", "NONE"
+
+    daily_rates = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_D1, 0, 101)
+    h4_rates = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_H4, 0, 3)
+    return daily_setup_from_rates(daily_rates, h4_rates)
+
+
 def get_daily_signal(symbol):
-
-    daily_rates = mt5.copy_rates_from_pos(
-
-        symbol,
-
-        mt5.TIMEFRAME_D1,
-
-        0,
-
-        100
-
-    )
-
-    h4_rates = mt5.copy_rates_from_pos(
-
-        symbol,
-
-        mt5.TIMEFRAME_H4,
-
-        0,
-
-        100
-
-    )
-
-    if (
-
-        daily_rates is None
-
-        or h4_rates is None
-
-    ):
-
-        return "NONE"
-
-    daily_bias = trend_direction(
-        daily_rates
-    )
-
-    h4_signal = candle_signal(
-        h4_rates
-    )
-
-    if (
-
-        daily_bias == "BUY"
-
-        and h4_signal == "BUY"
-
-    ):
-
-        return "BUY"
-
-    elif (
-
-        daily_bias == "SELL"
-
-        and h4_signal == "SELL"
-
-    ):
-
-        return "SELL"
-
-    return "NONE"
+    signal, _daily_bias = get_daily_setup(symbol)
+    return signal
 
 def get_daily_bias(symbol):
-
-    daily_rates = mt5.copy_rates_from_pos(
-        symbol,
-        mt5.TIMEFRAME_D1,
-        0,
-        100
-    )
-
-    if daily_rates is None:
+    if not MT5_AVAILABLE or mt5 is None:
         return "NONE"
-
-    return trend_direction(
-        daily_rates
-    )
+    daily_rates = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_D1, 0, 101)
+    if daily_rates is None or len(daily_rates) < 51:
+        return "NONE"
+    return trend_direction(daily_rates[:-1])

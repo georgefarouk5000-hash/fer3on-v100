@@ -405,7 +405,7 @@ def evaluate_trend_confluence(
 
     Parameters
     ----------
-    strategy        : "MICRO" | "SCALP" | "SMC" | "DAILY"
+    strategy        : "SMC" | "DAILY"
     primary_rates   : شموع الفريم الأساسي للاستراتيجية
     reference_rates : شموع الفريم المرجعي الأعلى
     signal          : "BUY" | "SELL" (اتجاه الصفقة المرشحة من محرك الاستراتيجية)

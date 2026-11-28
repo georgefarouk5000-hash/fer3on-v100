@@ -72,7 +72,7 @@ def sanitize_mt5_comment(comment: str) -> str:
 
 def build_compact_order_comment(strategy, exec_grade="B"):
     """
-    Compact MT5 comment: F6_SCALP_A, F6_SWING_B, etc.
+    Compact MT5 comment for active strategies, such as F6_SMC_A.
     """
     strat = str(strategy or "UNK").upper()[:6]
     grade = str(exec_grade or "B").upper()

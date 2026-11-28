@@ -18,8 +18,10 @@
 
 from __future__ import annotations
 
+import json
+import os
 from collections import defaultdict
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -32,7 +34,15 @@ from analytics.truth_layer import (
 )
 
 
-STRATEGIES: Tuple[str, ...] = ("SCALP", "MICRO", "SMC", "SWING", "DAILY")
+STRATEGIES: Tuple[str, ...] = ("SMC", "DAILY")
+
+
+def _metric_group_to_dict(metrics: Metrics) -> Dict[str, Any]:
+    return {
+        "metrics": metrics.to_dict(),
+        "samples_sufficient": metrics.total_trades >= 5,
+        "verdict": _verdict(metrics, _setup_score(metrics)),
+    }
 
 
 # =============================================================================
@@ -45,6 +55,8 @@ class SetupAnalysis:
     metrics: Metrics
     session_breakdown: Dict[str, Metrics]
     regime_breakdown: Dict[str, Metrics]
+    entry_reason_breakdown: Dict[str, Metrics]
+    entry_condition_breakdown: Dict[str, Metrics]
     setup_score: float
     rank: int = 0
     verdict: str = ""
@@ -55,10 +67,35 @@ class SetupAnalysis:
             "metrics": self.metrics.to_dict(),
             "session_breakdown": {k: v.to_dict() for k, v in self.session_breakdown.items()},
             "regime_breakdown":  {k: v.to_dict() for k, v in self.regime_breakdown.items()},
+            "entry_reason_breakdown": {
+                k: _metric_group_to_dict(v) for k, v in self.entry_reason_breakdown.items()
+            },
+            "entry_condition_breakdown": {
+                k: _metric_group_to_dict(v) for k, v in self.entry_condition_breakdown.items()
+            },
             "setup_score": round(self.setup_score, 2),
             "rank": self.rank,
             "verdict": self.verdict,
         }
+
+
+def persist_setup_analysis_report(
+    *,
+    report_path: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Persist the existing setup analysis for the runtime and dashboards."""
+    from core.settings import SETUP_ANALYSIS_REPORT_PATH
+
+    path = report_path or SETUP_ANALYSIS_REPORT_PATH
+    report = overall_setups_report()
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    temporary_path = f"{path}.tmp"
+    with open(temporary_path, "w", encoding="utf-8") as handle:
+        json.dump(report, handle, ensure_ascii=False, indent=2, default=str)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temporary_path, path)
+    return report
 
 
 def _setup_score(m: Metrics) -> float:
@@ -97,21 +134,44 @@ def analyze_setup(
 ) -> SetupAnalysis:
     """Compute full breakdown for a single strategy."""
     strat = strategy.upper()
-    trades = trades or load_all_trades()
+    if trades is None:
+        trades = load_all_trades()
     own = [t for t in trades if t.strategy.upper() == strat]
     metrics = compute_metrics(own)
     sessions: Dict[str, List[TradeRecord]] = defaultdict(list)
     regimes:  Dict[str, List[TradeRecord]] = defaultdict(list)
+    reasons: Dict[str, List[TradeRecord]] = defaultdict(list)
+    conditions: Dict[str, List[TradeRecord]] = defaultdict(list)
     for t in own:
         sessions[(t.session or "UNKNOWN").upper()].append(t)
         regimes[(t.regime  or "UNKNOWN").upper()].append(t)
+        reasons[(t.entry_reason or "UNKNOWN").strip().upper()].append(t)
+        raw_conditions = t.entry_conditions or []
+        if isinstance(raw_conditions, str):
+            try:
+                parsed_conditions = json.loads(raw_conditions)
+            except (TypeError, ValueError):
+                parsed_conditions = [raw_conditions]
+            raw_conditions = (
+                parsed_conditions if isinstance(parsed_conditions, list) else []
+            )
+        seen_conditions = set()
+        for condition in raw_conditions:
+            key = str(condition or "").strip().upper()
+            if key and key not in seen_conditions:
+                conditions[key].append(t)
+                seen_conditions.add(key)
     s_metrics = {k: compute_metrics(v) for k, v in sessions.items()}
     r_metrics = {k: compute_metrics(v) for k, v in regimes.items()}
+    reason_metrics = {k: compute_metrics(v) for k, v in reasons.items()}
+    condition_metrics = {k: compute_metrics(v) for k, v in conditions.items()}
     return SetupAnalysis(
         strategy=strat,
         metrics=metrics,
         session_breakdown=s_metrics,
         regime_breakdown=r_metrics,
+        entry_reason_breakdown=reason_metrics,
+        entry_condition_breakdown=condition_metrics,
         setup_score=_setup_score(metrics),
         verdict=_verdict(metrics, _setup_score(metrics)),
     )
@@ -123,7 +183,8 @@ def analyze_all_setups(
     until: Optional[str] = None,
 ) -> Dict[str, SetupAnalysis]:
     """Analyze every registered strategy. Ranked output."""
-    trades = trades or load_all_trades()
+    if trades is None:
+        trades = load_all_trades()
     if since or until:
         trades = filter_trades(
             trades,
@@ -156,7 +217,7 @@ def overall_setups_report() -> Dict[str, Any]:
 # =============================================================================
 
 def acceptance_smoke_test() -> Dict[str, Any]:
-    """Quick test that all five strategies produce a non-empty breakdown."""
+    """Quick test that active strategies produce a non-empty breakdown."""
     base_time = datetime(2025, 1, 1, 10, 0, 0, tzinfo=timezone.utc)
 
     def _t(ticket, strat, profit, regime="RANGING", session="LONDON") -> TradeRecord:
@@ -176,13 +237,10 @@ def acceptance_smoke_test() -> Dict[str, Any]:
         )
 
     seed = [
-        _t(1, "SCALP", 20, "TRENDING", "LONDON"),
-        _t(2, "SCALP", -5, "TRENDING", "LONDON"),
-        _t(3, "MICRO", 5, "RANGING", "NEW_YORK"),
-        _t(4, "MICRO", -3, "RANGING", "NEW_YORK"),
-        _t(5, "SMC", 10, "TRENDING", "OVERLAP"),
-        _t(6, "SWING", 30, "TRENDING", "LONDON"),
-        _t(7, "DAILY", 50, "TRENDING", "LONDON"),
+        _t(1, "SMC", 10, "TRENDING", "OVERLAP"),
+        _t(2, "SMC", -5, "RANGING", "LONDON"),
+        _t(3, "DAILY", 50, "TRENDING", "LONDON"),
+        _t(4, "DAILY", -3, "RANGING", "NEW_YORK"),
     ]
     setups = {s: analyze_setup(s, seed) for s in STRATEGIES}
     # Apply ranking within the smoke function as well.

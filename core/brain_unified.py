@@ -31,7 +31,7 @@ def _grade_to_score(grade):
 
 
 def _normalize_strategy(strategy):
-    return str(strategy or "SWING").upper()
+    return str(strategy or "SMC").upper()
 
 
 # =========================================
@@ -99,7 +99,7 @@ def should_activate_cooldown():
 # STRATEGY CONFIG
 # =========================================
 
-def get_strategy_mode_config(strategy="SWING", recovery=False):
+def get_strategy_mode_config(strategy="SMC", recovery=False):
     normalized = _normalize_strategy(strategy)
 
     if recovery or normalized == "RECOVERY":
@@ -110,27 +110,11 @@ def get_strategy_mode_config(strategy="SWING", recovery=False):
             "execution_mode": "RECOVERY",
         }
 
-    if normalized == "MICRO":
-        return {
-            "threshold": 58,
-            "penalty_multiplier": 1.0,
-            "aggressiveness": "ultra-fast",
-            "execution_mode": "MICRO",
-        }
-
-    if normalized == "SCALP":
-        return {
-            "threshold": 66,
-            "penalty_multiplier": 1.5,
-            "aggressiveness": "medium",
-            "execution_mode": "SCALP",
-        }
-
     return {
-        "threshold": 72,
-        "penalty_multiplier": 3.0,
-        "aggressiveness": "conservative",
-        "execution_mode": "SWING",
+        "threshold": 72 if normalized == "DAILY" else 66,
+        "penalty_multiplier": 3.0 if normalized == "DAILY" else 1.5,
+        "aggressiveness": "conservative" if normalized == "DAILY" else "balanced",
+        "execution_mode": normalized if normalized in {"SMC", "DAILY"} else "SMC",
     }
 
 
@@ -179,7 +163,7 @@ def compute_final_brain_score(
     reduced_floor=66,
     full_floor=80,
     conflict_penalty_reduction=0.0,
-    strategy="SWING",
+    strategy="SMC",
     ai_override=False,
     session_intelligence=50,
     volatility_state="NORMAL",
@@ -197,7 +181,7 @@ def compute_final_brain_score(
             "final_score": 0,
             "verdict": "COOLDOWN",
             "strategy": strategy_key,
-            "mode": strategy_mode.get("execution_mode", "SWING"),
+            "mode": strategy_mode.get("execution_mode", "SMC"),
             "cooldown_active": True,
         }
 
@@ -223,9 +207,8 @@ def compute_final_brain_score(
     )
 
     ml_weight = {
-        "SWING": 0.15,
-        "SCALP": 0.25,
-        "MICRO": 0.35,
+        "DAILY": 0.15,
+        "SMC": 0.25,
         "RECOVERY": 0.30,
     }.get(strategy_key, 0.10)
 
@@ -367,7 +350,7 @@ def compute_final_brain_score(
         "final_score": final_score,
         "verdict": verdict,
         "strategy": strategy_key,
-        "mode": strategy_mode.get("execution_mode", "SWING"),
+        "mode": strategy_mode.get("execution_mode", "SMC"),
         "aggression_multiplier": aggression_multiplier,
         "cooldown_active": False,
         "ai_override_applied": ai_override_applied,

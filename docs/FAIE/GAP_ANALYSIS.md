@@ -1,7 +1,8 @@
 # FAIE — Gap Analysis
 
-Honest mapping of the 10-volume institutional vision against what already exists in
-`FER3ON-MASR-complete`, as of this pass. Status legend: **EXISTS** (already implemented and
+Historical mapping of the 10-volume institutional vision against what existed in
+`FER3ON-MASR-complete` at the time of this pass. This analysis predates the FER3ON-V100
+package. Status legend: **EXISTS** (already implemented and
 in the current pipeline), **PARTIAL** (implemented but not in the shape the vision describes,
 or not wired end-to-end), **NEW-DONE** (built in this pass, additive, not yet wired live),
 **MISSING** (not built anywhere yet).

@@ -134,10 +134,10 @@ class MetaAIOrchestrator:
             strategy_mode = "RECOVERY"
 
         elif regime == "TRENDING":
-            strategy_mode = "SWING"
+            strategy_mode = "SMC"
 
         elif regime == "RANGING":
-            strategy_mode = "SCALPING"
+            strategy_mode = "SMC"
 
         elif regime == "EXPLOSIVE":
             strategy_mode = "LIQUIDITY_HUNTER"

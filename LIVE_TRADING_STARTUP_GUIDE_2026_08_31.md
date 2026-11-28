@@ -342,11 +342,12 @@ grep "PHASE5_OPPORTUNITY_ALLOCATOR_LIVE_ENABLED = True" core/settings.py ✅
 # 2. All tests pass
 python -m pytest tests/ -q ✅
 
-# 3. Backtest reviewed
-# See: BACKTEST_ALLOCATOR_COMPARISON_2026_08_31.md ✅
+# 3. Backtest limitations reviewed
+# Historical backtest results are exploratory, not evidence of live performance.
+# See: BACKTEST_VALIDITY_NOTICE.md
 
 # 4. Data directories ready
-ls -la data/analytics/ data/trades.csv ✅
+ls -la data/analytics/ data/history/trades.csv ✅
 
 # 5. MT5 connected (or fallback mode ready)
 python -c "from core.mt5_compat import MT5_AVAILABLE; print(MT5_AVAILABLE)" ✅
@@ -378,7 +379,7 @@ python main.py  # Run for 30 min, check for errors, then stop ✅
 - **Allocator**: [core/opportunity_allocator.py](core/opportunity_allocator.py)
 - **Authority**: [core/phase2_unified_authority.py](core/phase2_unified_authority.py)
 - **Tests**: [tests/test_phase3_allocator_integration.py](tests/test_phase3_allocator_integration.py)
-- **Backtest Report**: [BACKTEST_ALLOCATOR_COMPARISON_2026_08_31.md](BACKTEST_ALLOCATOR_COMPARISON_2026_08_31.md)
+- **Backtest Caveats**: [BACKTEST_VALIDITY_NOTICE.md](BACKTEST_VALIDITY_NOTICE.md)
 
 ---
 

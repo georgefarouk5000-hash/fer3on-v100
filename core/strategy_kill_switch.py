@@ -1,31 +1,4 @@
-"""
-[FER3ON-FIX-2026-08-19] Strategy / Session / Regime Kill-Switch
-================================================================
-مبني على تحليل 120 صفقة مغلقة حقيقية من data/history/trades.csv.
-
-الحقائق الميدانية اللي أدت لإنشاء هذا الملف:
-  - SMC   : Net -249$  R:R فعلي 0.67  → يحتاج إشراف مشدد
-  - MICRO : Net -130$  R:R فعلي 0.93  → يحتاج إشراف مشدد
-  - MANUAL: Net +143$  R:R فعلي 1.24  → مرجع أداء ذهبي
-
-  - Session NEWYORK للبوت: -206$ في 34 صفقة  ← خسارة كارثية
-  - Session LONDON  للبوت: -47$   في المتوسط  ← ضعيف
-  - Session OFF_HOURS      : +132$          ← الأفضل
-  - Session ASIA           : -258$          ← الأسوأ
-
-  - Regime RANGING  : -400$  WR 41.7% ← البوت لا يتاجر في السوق العرضي
-  - Regime TRENDING : -311$  WR 32%   ← البوت يدخل عكس الترند
-  - Regime UNKNOWN  : +475$           ← الأفضل (لكنه صفقات SYNC/يدوي)
-
-  - exec_grade=B : -527$ في 42 صفقة ← نظام تقييم التنفيذ معكوس عمليًا
-
-الفلسفة:
-  1) لا نغلق الاستراتيجيات نهائيًا — نضع kill-switch يومي/أسبوعي بحدود خسارة.
-  2) نمنع تمامًا الجلسات/الأنظمة المُثبت خسارتها إحصائيًا (Net << 0).
-  3) نتيح استئناف الاستراتيجية تلقائيًا لو الأداء تحسّن.
-
-يُستدعى من trade_executor.py قبل فتح أي صفقة.
-"""
+"""Apply configured session, regime, loss, and execution-grade trade guards."""
 from __future__ import annotations
 
 import csv
@@ -51,11 +24,15 @@ except Exception:  # pragma: no cover
 try:
     from core import settings as _settings
 
+    # Master enforcement toggle
+    KILL_SWITCH_ENABLED: bool = _settings.KILL_SWITCH_ENABLED
+
     # Session-level blocks
     SESSION_BLOCK_ENABLED: bool = _settings.KILL_SWITCH_SESSION_BLOCK_ENABLED
     BLOCKED_SESSIONS_BY_STRATEGY: Dict[str, set] = _settings.KILL_SWITCH_BLOCKED_SESSIONS
 
     # Regime-level blocks
+    REGIME_BLOCK_ENABLED: bool = _settings.KILL_SWITCH_REGIME_BLOCK_ENABLED
     BLOCKED_REGIMES_BY_STRATEGY: Dict[str, set] = _settings.KILL_SWITCH_BLOCKED_REGIMES
 
     # Daily and weekly loss limits
@@ -74,36 +51,30 @@ try:
 
 except Exception:  # pragma: no cover
     # Fallback if settings import fails
+    KILL_SWITCH_ENABLED: bool = False
     SESSION_BLOCK_ENABLED: bool = False
     BLOCKED_SESSIONS_BY_STRATEGY: Dict[str, set] = {
-        "SMC":   {"ASIA", "NEWYORK"},
-        "MICRO": {"ASIA", "NEWYORK"},
-        "SCALP": set(),
+        "SMC": {"ASIA", "NEWYORK"},
         "DAILY": set(),
     }
     BLOCKED_REGIMES_BY_STRATEGY: Dict[str, set] = {
-        "SMC":   {"RANGING"},
-        "MICRO": {"RANGING", "TRENDING"},
-        "SCALP": set(),
+        "SMC": {"RANGING"},
         "DAILY": set(),
     }
+    REGIME_BLOCK_ENABLED: bool = True
     DAILY_LOSS_LIMIT_BY_STRATEGY: Dict[str, float] = {
-        "SMC":   50.0,
-        "MICRO": 30.0,
-        "SCALP": 40.0,
+        "SMC": 50.0,
         "DAILY": 80.0,
     }
     WEEKLY_LOSS_LIMIT_BY_STRATEGY: Dict[str, float] = {
-        "SMC":   120.0,
-        "MICRO": 80.0,
-        "SCALP": 100.0,
+        "SMC": 120.0,
         "DAILY": 200.0,
     }
     RESUME_AFTER_WINS: int = 2
     MIN_TRADES_FOR_DAILY_BLOCK: int = 3
     MIN_TRADES_FOR_WEEKLY_BLOCK: int = 5
     KILL_SWITCH_GRACE_ENABLED: bool = True
-    STRICT_EXEC_GRADE_STRATEGIES: set = {"SMC", "MICRO"}
+    STRICT_EXEC_GRADE_STRATEGIES: set = {"SMC"}
     ALLOWED_EXEC_GRADES: set = {"A", "A+", "ELITE"}
 
 TRADES_CSV_PATH = "data/history/trades.csv"
@@ -232,6 +203,9 @@ def should_block_trade(
     يعيد (block, reason).
     block=True يعني ارفض فتح الصفقة، والسبب يُسجّل ويُعرض للمستخدم.
     """
+    if not KILL_SWITCH_ENABLED:
+        return False, "KILL_SWITCH_DISABLED"
+
     strat = str(strategy or "").upper()
     sess = str(session or "").upper()
     regime = str(market_regime or "").upper()
@@ -242,7 +216,7 @@ def should_block_trade(
         return True, f"KILL_SWITCH_SESSION_{strat}_{sess}"
 
     # 2) أنظمة سوق ممنوعة
-    if regime and regime in BLOCKED_REGIMES_BY_STRATEGY.get(strat, set()):
+    if REGIME_BLOCK_ENABLED and regime and regime in BLOCKED_REGIMES_BY_STRATEGY.get(strat, set()):
         return True, f"KILL_SWITCH_REGIME_{strat}_{regime}"
 
     # 3) exec_grade مشدد للاستراتيجيات الخاسرة
@@ -258,18 +232,19 @@ def should_block_trade(
         if _strategy_trade_count(weekly, strat) >= MIN_TRADES_FOR_WEEKLY_BLOCK and _sum_pnl(weekly, strat) < 0:
             return True, f"KILL_SWITCH_EXEC_GRADE_{strat}_{grade}_below_A"
 
-    # 4) حد الخسارة اليومية
-    today = _read_recent_trades(hours=24)
-    daily_pnl = _sum_pnl(today, strat)
-    daily_limit = DAILY_LOSS_LIMIT_BY_STRATEGY.get(strat, 100.0)
-    daily_trade_count = _strategy_trade_count(today, strat)
-    if daily_trade_count >= MIN_TRADES_FOR_DAILY_BLOCK and daily_pnl <= -daily_limit:
-        wins_now = _consecutive_wins(today, strat)
-        if wins_now < RESUME_AFTER_WINS:
-            return True, (
-                f"KILL_SWITCH_DAILY_LOSS_{strat}_pnl={daily_pnl:.2f}_"
-                f"limit=-{daily_limit:.2f}"
-            )
+    # 4) حد الخسارة اليومية: use broker-confirmed PnL, not delayed CSV rows.
+    try:
+        from core.daily_loss_guard import get_daily_loss_status
+        daily_status = get_daily_loss_status(symbol=_settings.SYMBOL)
+    except Exception as exc:
+        return True, f"KILL_SWITCH_DAILY_PNL_UNAVAILABLE_{type(exc).__name__}"
+    daily_loss = float(daily_status["daily_loss"])
+    daily_limit = float(daily_status["daily_loss_limit_usd"])
+    if daily_loss >= daily_limit:
+        return True, (
+            f"KILL_SWITCH_DAILY_LOSS_{strat}_loss={daily_loss:.2f}_"
+            f"limit={daily_limit:.2f}"
+        )
 
     # 5) حد الخسارة الأسبوعية
     weekly = _read_recent_trades(hours=168)
@@ -303,7 +278,7 @@ def snapshot_state() -> Dict[str, Any]:
         "session_block_enabled": SESSION_BLOCK_ENABLED,
         "strategies": {},
     }
-    for strat in ("SMC", "MICRO", "SCALP", "DAILY"):
+    for strat in ("SMC", "DAILY"):
         d_pnl = _sum_pnl(today, strat)
         w_pnl = _sum_pnl(week, strat)
         d_lim = DAILY_LOSS_LIMIT_BY_STRATEGY.get(strat, 100.0)
@@ -315,8 +290,7 @@ def snapshot_state() -> Dict[str, Any]:
             "weekly_pnl": round(w_pnl, 2),
             "weekly_limit": -w_lim,
             "weekly_remaining": round(w_lim + w_pnl, 2),
-            # فاضية دلوقتي لأن SESSION_BLOCK_ENABLED=False (مش لأن الإعداد
-            # اتمسح) — القيم الأصلية في BLOCKED_SESSIONS_BY_STRATEGY فوق.
+            # Empty when session blocking is disabled.
             "blocked_sessions": sorted(BLOCKED_SESSIONS_BY_STRATEGY.get(strat, set())) if SESSION_BLOCK_ENABLED else [],
             "configured_blocked_sessions": sorted(BLOCKED_SESSIONS_BY_STRATEGY.get(strat, set())),
             "blocked_regimes": sorted(BLOCKED_REGIMES_BY_STRATEGY.get(strat, set())),

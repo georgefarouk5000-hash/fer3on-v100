@@ -11,8 +11,6 @@ MODULE_SPECS = {
     "telegram": ("core.telegram_bot", True),
     "risk_engine": ("core.risk_manager", True),
     "decision_authority": ("core.fer3on_decision_authority", True),
-    "scalp_engine": ("core.scalping_engine", True),
-    "micro_engine": ("core.micro_trading_engine", True),
     "smc_engine": ("core.smc_entry_engine", True),
     "daily_engine": ("core.daily.signal", True),
     "execution_engine": ("core.trade_executor", True),

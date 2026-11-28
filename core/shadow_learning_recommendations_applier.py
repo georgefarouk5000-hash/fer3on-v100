@@ -231,7 +231,7 @@ class ShadowLearningRecommendationsApplier:
             "days_elapsed": (datetime.now() - phase_start).days,
             "actions": phase_config.get("actions", []),
             "quality_adjustments": quality_config["quality_adjustments"],
-            "shadow_learning_stats": insights.get("statistics", {}),
+            "shadow_learning_stats": insights.get("observed_statistics", {}),
             "timestamp": datetime.now().isoformat()
         }
         
@@ -260,9 +260,12 @@ class ShadowLearningRecommendationsApplier:
             stats = result["shadow_learning_stats"]
             print(f"\n📈 Shadow Learning Statistics:")
             print(f"   • Signals Analyzed: {stats.get('total_signals', 'N/A')}")
-            print(f"   • Simulated Win Rate: {stats.get('simulated_win_rate', 'N/A')}")
-            print(f"   • Average P&L: {stats.get('avg_pnl', 'N/A')}")
-            print(f"   • Average R:R: {stats.get('avg_rr', 'N/A')}")
+            print(f"   • Observed Win Rate: {stats.get('win_rate', 'N/A')}")
+            print(
+                "   • Average Outcome Price Distance: "
+                f"{stats.get('average_outcome_price_distance', 'N/A')}"
+            )
+            print(f"   • Average R:R: {stats.get('avg_rr_ratio', 'N/A')}")
         
         print("\n✅ Configuration saved to config/shadow_learning_adjustments.json")
         print("="*80 + "\n")

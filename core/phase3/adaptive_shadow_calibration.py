@@ -105,7 +105,9 @@ def _analyze_confidence_thresholds(
     }
 
     for trade in recent_trades:
-        conf = trade.get("confidence_pct", 50.0)
+        conf = trade.get("confidence_pct")
+        if not isinstance(conf, (int, float)) or not 0 < conf <= 100:
+            continue
         won = trade.get("was_winner", False)
         bucket = (
             "30-40" if conf < 40 else

@@ -16,7 +16,7 @@ VALIDATION_TARGETS = {
     "risk_protection": ("core.risk_protection", ["market_is_safe"]),
     "execution_engine": ("core.trade_executor", ["execute_trade"]),
     "memory": ("core.ai_memory", ["store_memory"]),
-    "trailing": ("core.trailing_stop", ["update_scalp_trailing"]),
+    "trailing": ("core.trailing_stop", ["update_position_trailing"]),
     "daily_signal": ("core.daily.signal", ["get_daily_signal", "get_daily_bias"]),
 }
 

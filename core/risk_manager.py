@@ -15,20 +15,22 @@ from core.settings import (
     MIN_LOT,
     MIN_SL_DISTANCE,
     MAX_SL_DISTANCE_DOLLARS,
-    TOTAL_RISK_CAP,
-    MIN_LOT_RISK_MULTIPLE_CAP,
     QUALITY_RISK_TABLE,
     TESTING_MODE,
     TESTING_MODE_LOT_CAPS,
-    MICRO_MAX_LOT,
     V7_PLUS_ENABLED,
-    MAX_RISK_PER_DAY_PERCENT,
     BASE_ACCOUNT_BALANCE,
     SYMBOL,
     MAX_OPEN_TRADES,
     PER_STRATEGY_SOFT_POSITION_LIMITS,
 )
+from core.risk_limits import (
+    daily_loss_limit_usd,
+    max_lot_for_trade_risk,
+    trade_risk_limit_usd,
+)
 from core.test_mode_manager import can_allocate as test_mode_can_allocate, planned_lot_for_mode
+from core.daily_loss_guard import get_daily_loss_status as _get_daily_loss_status
 
 
 def compute_realized_risk_percent(*, lot: float, entry_price: float, sl_price: float,
@@ -38,33 +40,27 @@ def compute_realized_risk_percent(*, lot: float, entry_price: float, sl_price: f
     not the nominal pre-sizing risk_percent request.
 
     Why this exists: core.portfolio_risk_authority.compute_current_exposure()
-    sums the `risk_percent` field recorded per open trade to enforce
-    MAX_RISK_TOTAL. Before this fix, callers recorded the *nominal* requested
-    risk_percent (e.g. main.py's `risk_percent = round(max(0.10, min(0.75,
-    0.50 * risk_multiplier)), 3)` — a small 0.10-0.75% figure). But
-    core.risk_manager.calculate_smart_lot's MIN_LOT_RISK_GUARD ([SLTP-2])
-    means the REAL dollar risk on a $200-$1000 account is often ~1-5% per
-    trade (MIN_LOT dominates the sizing, not the nominal risk_percent). The
-    portfolio-wide exposure cap was therefore checking aggregate exposure
-    against numbers ~5-10x smaller than reality, and could never actually
-    trigger before real aggregate risk got dangerous. This function closes
-    that gap by recording what was ACTUALLY risked, not what was asked for.
+    sums the `risk_percent` field recorded per open trade to enforce the
+    MAX_TOTAL_OPEN_RISK_PERCENT portfolio budget. The final volume boundary
+    records actual planned stop risk, rather than the smaller nominal sizing
+    percentage, so the portfolio authority can enforce its 25% aggregate cap.
     """
     try:
         if lot <= 0 or balance <= 0 or entry_price <= 0 or sl_price <= 0:
             return 0.0
         point = 0.01
+        tick_size = 0.01
         tick_value = 1.0
         if MT5_AVAILABLE and mt5 is not None:
             info = mt5.symbol_info(symbol)
             if info is not None:
                 point = float(getattr(info, 'point', 0.01) or 0.01)
+                tick_size = float(getattr(info, 'trade_tick_size', 0.0) or point)
                 tv = float(getattr(info, 'trade_tick_value', 0.0) or 0.0)
                 if tv > 0:
                     tick_value = tv
         sl_price_dist = abs(float(entry_price) - float(sl_price))
-        sl_points = sl_price_dist / point if point > 0 else sl_price_dist
-        risk_dollars = float(lot) * sl_points * tick_value
+        risk_dollars = float(lot) * sl_price_dist / tick_size * tick_value
         return round((risk_dollars / float(balance)) * 100.0, 4)
     except Exception as e:
         print(f'⚠️ REALIZED_RISK_COMPUTE_FAILED (non-fatal): {e}')
@@ -127,7 +123,7 @@ def _now():
 
 
 def _normalize_strategy(strategy):
-    return str(strategy or 'SCALP').upper()
+    return str(strategy or 'SMC').upper()
 
 
 def _clamp(v, low, high):
@@ -141,7 +137,7 @@ def _clamp(v, low, high):
 class PositionManager:
     """Single object that enforces the open-position policy for all strategies."""
 
-    def evaluate(self, *, strategy='SCALP', current_positions=0, total_positions=0):
+    def evaluate(self, *, strategy='SMC', current_positions=0, total_positions=0):
         result = evaluate_position_limits(
             strategy=strategy,
             current_positions=current_positions,
@@ -151,7 +147,7 @@ class PositionManager:
             result['reason'] = f"{result['reason']}|POSITION_LIMIT"
         return result
 
-    def can_open(self, *, strategy='SCALP', current_positions=0, total_positions=0):
+    def can_open(self, *, strategy='SMC', current_positions=0, total_positions=0):
         result = self.evaluate(
             strategy=strategy,
             current_positions=current_positions,
@@ -221,42 +217,41 @@ def get_cooldown_minutes():
 
 def get_loss_limits_status(balance=None) -> dict:
     """
-    V3+++: مزامنة الخسارة اليومية مباشرة من سجل MT5 الحالي،
-    مع fallback آمن لو MT5 غير متاح. القيم المرجعة بالنِّسب المئوية.
+    Read broker-confirmed daily PnL and expose the live-balance loss ceiling.
     """
+    account_balance = max(float(balance or BASE_ACCOUNT_BALANCE), 1.0)
+    daily_limit_usd = daily_loss_limit_usd(account_balance)
     try:
-        today = datetime.now(timezone.utc).date()
-        daily_pnl = 0.0
-        if mt5 is not None:
-            from_date = datetime.combine(today, datetime.min.time(), tzinfo=timezone.utc)
-            to_date = datetime.now(timezone.utc)
-            deals = mt5.history_deals_get(from_date, to_date)
-            if deals:
-                for d in deals:
-                    if getattr(d, 'symbol', '') == SYMBOL:
-                        daily_pnl += float(getattr(d, 'profit', 0) or 0)
-        daily_used_pct = abs(min(0.0, daily_pnl)) / max(float(balance or BASE_ACCOUNT_BALANCE), 1.0) * 100.0
+        daily_status = _get_daily_loss_status(symbol=SYMBOL)
+        daily_loss_usd = float(daily_status["daily_loss"])
+        daily_limit_usd = float(daily_status["daily_loss_limit_usd"])
+        pnl_source = "mt5_live_sync"
     except Exception as exc:
-        print(f'[risk_manager] daily_sync_fallback: {exc}')
-        daily_used_pct = abs(float(_daily_loss_total or 0.0)) / max(float(balance or BASE_ACCOUNT_BALANCE), 1.0) * 100.0
+        print(f'[risk_manager] MT5 daily loss unavailable: {exc}')
+        daily_loss_usd = daily_limit_usd
+        pnl_source = "unavailable_fail_closed"
+
+    daily_used_pct = daily_loss_usd / account_balance * 100.0
+    daily_limit_pct = daily_limit_usd / account_balance * 100.0
 
     weekly_used_pct = daily_used_pct * 3.0
-    daily_limit_pct = float(MAX_RISK_PER_DAY_PERCENT)
-    weekly_limit_pct = float(MAX_RISK_PER_DAY_PERCENT) * 4.0
+    weekly_limit_pct = daily_limit_pct * 4.0
     return {
         'daily_used': round(daily_used_pct, 3),
         'weekly_used': round(weekly_used_pct, 3),
         'daily_limit': daily_limit_pct,
         'weekly_limit': weekly_limit_pct,
+        'daily_loss_usd': round(daily_loss_usd, 2),
+        'daily_loss_limit_usd': daily_limit_usd,
         'daily_remaining': max(0.0, round(daily_limit_pct - daily_used_pct, 3)),
         'weekly_remaining': max(0.0, round(weekly_limit_pct - weekly_used_pct, 3)),
         'consecutive_losses': _consecutive_losses,
-        'source': 'mt5_live_sync' if mt5 is not None else 'local_fallback',
+        'source': pnl_source,
     }
 
 
-def evaluate_position_limits(*, strategy='SCALP', current_positions=0, total_positions=0):
-    strategy_key = str(strategy or 'SCALP').upper()
+def evaluate_position_limits(*, strategy='SMC', current_positions=0, total_positions=0):
+    strategy_key = str(strategy or 'SMC').upper()
     # V3.5 PHASE-1 FIX: 'TOTAL' previously hardcoded to 80, contradicting
     # settings.MAX_OPEN_TRADES=4 — this was a second, independent source of
     # the unbounded-concurrent-trades bug. Now reads the single source of
@@ -334,7 +329,7 @@ def compute_ai_risk_modifier(
     brain_score=50,
     session_score=50,
     aggression_mode='SMART',
-    strategy='SCALP',
+    strategy='SMC',
 ):
     profile = AGGRESSION_PROFILES.get(
         str(aggression_mode).upper(),
@@ -365,14 +360,8 @@ def compute_ai_risk_modifier(
 
     strategy = _normalize_strategy(strategy)
 
-    if strategy == 'MICRO':
-        modifier *= 1.10
-
-    elif strategy == 'RECOVERY':
+    if strategy == 'RECOVERY':
         modifier *= 0.70
-
-    elif strategy == 'SWING':
-        modifier *= 0.90
 
     modifier = _clamp(
         modifier,
@@ -400,17 +389,18 @@ def calculate_smart_lot(
     brain_score=50,
     session_score=50,
     aggression_mode='SMART',
-    strategy='SCALP',
+    strategy='SMC',
     market_regime='UNKNOWN',
     max_daily_loss=None,
     max_weekly_loss=None,
     size_mode=None,
+    structural_stop=False,
 ):
     if cooldown_active():
-        return MIN_LOT, MIN_LOT, ['COOLDOWN_ACTIVE']
+        return 0.0, 0.0, ['COOLDOWN_ACTIVE']
 
     if sl_dist <= 0 or balance <= 0:
-        return MIN_LOT, MIN_LOT, ['ERROR:invalid_inputs']
+        return 0.0, 0.0, ['ERROR:invalid_inputs']
 
     risk_percent = min(
         float(risk_percent),
@@ -423,42 +413,53 @@ def calculate_smart_lot(
     weekly_limit = float(max_weekly_loss if max_weekly_loss is not None else loss_limits['weekly_limit'])
 
     if loss_limits['daily_used'] >= daily_limit or loss_limits['weekly_used'] >= weekly_limit:
-        return MIN_LOT, MIN_LOT, ['RISK_LIMITS_HIT']
+        return 0.0, 0.0, ['RISK_LIMITS_HIT']
 
     sym_info = mt5.symbol_info(symbol)
 
     if sym_info and sym_info.trade_tick_value > 0:
-        tick_value = sym_info.trade_tick_value
+        tick_value = float(sym_info.trade_tick_value)
         lot_step = sym_info.volume_step or 0.01
         point = float(getattr(sym_info, 'point', 0.01) or 0.01)
+        tick_size = float(getattr(sym_info, 'trade_tick_size', 0.0) or point)
 
     else:
         tick_value = 0.10
         lot_step = 0.01
         point = 0.01
+        tick_size = point
 
-    # FER3ON FINAL BUGFIX [SLTP-1]: sl_dist is in RAW PRICE UNITS (e.g.
-    # $29.35 for gold — see core/trade_executor.py::_enforce_min_stop_distance
-    # and FER3ON_FINAL_CHANGELOG.md [SLTP-1]), but MT5's tick_value convention
-    # is "$ per point per 1.0 lot", so the lot-sizing formula below needs the
-    # stop distance in POINTS, not raw price dollars. Previously `sl` was
-    # used directly (raw price ~$15-90) in `risk_amount / (sl * tick_value)`,
-    # which is dimensionally wrong by a factor of ~1/point (~100x for gold)
-    # and would have produced a lot size ~100x too large once [SLTP-1]'s
-    # other fix let the real adaptive sl_dist through instead of the old
-    # (also buggy) flat-1500 override that accidentally masked this.
-    sl_price_dist = max(float(sl_dist), float(MIN_SL_DISTANCE) * point)
-    # FER3ON FINAL [SLTP-2]: cap the stop for this account size — see
-    # settings.py MAX_SL_DISTANCE_DOLLARS. Keeps the risk this function
-    # computes consistent with what trade_executor.py will actually send.
-    sl_price_dist = min(sl_price_dist, MAX_SL_DISTANCE_DOLLARS)
-    sl_points = sl_price_dist / point if point > 0 else sl_price_dist
-
-    raw_lot = (
-        risk_amount / (sl_points * tick_value)
-        if tick_value > 0
-        else MIN_LOT
+    # sl_dist is in raw price units. MT5's tick_value is the money value of
+    # one trade_tick_size move per 1.0 lot, so size from the broker's actual
+    # tick size/value rather than assuming point and tick size are identical.
+    if structural_stop:
+        sl_price_dist = float(sl_dist)
+    else:
+        sl_price_dist = max(float(sl_dist), float(MIN_SL_DISTANCE) * point)
+        # FER3ON FINAL [SLTP-2]: cap the stop for this account size — see
+        # settings.py MAX_SL_DISTANCE_DOLLARS. Keeps the risk this function
+        # computes consistent with what trade_executor.py will actually send.
+        sl_price_dist = min(sl_price_dist, MAX_SL_DISTANCE_DOLLARS)
+    risk_per_lot = sl_price_dist / tick_size * tick_value
+    max_trade_lot = max_lot_for_trade_risk(
+        balance=float(balance),
+        stop_distance=sl_price_dist,
+        tick_value=tick_value,
+        tick_size=tick_size,
+        volume_step=lot_step,
     )
+    if max_trade_lot < MIN_LOT:
+        return (
+            0.0,
+            0.0,
+            [
+                f'TRADE_RISK_LIMIT_BELOW_MIN_LOT:'
+                f'min_lot_risk=${MIN_LOT * risk_per_lot:.2f} '
+                f'>limit=${trade_risk_limit_usd(balance):.2f}'
+            ],
+        )
+
+    raw_lot = risk_amount / risk_per_lot if risk_per_lot > 0 else MIN_LOT
 
     lot = raw_lot
 
@@ -572,74 +573,68 @@ def calculate_smart_lot(
         2
     )
 
+    daily_loss_remaining = max(
+        0.0,
+        float(
+            loss_limits.get(
+                'daily_loss_limit_usd',
+                daily_limit * float(balance) / 100.0,
+            )
+        )
+        - float(
+            loss_limits.get(
+                'daily_loss_usd',
+                float(loss_limits['daily_used']) * float(balance) / 100.0,
+            )
+        ),
+    )
+    max_daily_lot = (
+        int((daily_loss_remaining / risk_per_lot + 1e-9) / lot_step) * lot_step
+        if risk_per_lot > 0 and lot_step > 0 else 0.0
+    )
+    max_daily_lot = round(max_daily_lot, 8)
+    if max_daily_lot < MIN_LOT:
+        adjustments.append(
+            f'DAILY_LOSS_BUDGET_EXHAUSTED:remaining=${daily_loss_remaining:.2f}'
+        )
+        return 0.0, round(raw_lot, 4), adjustments
+    if lot > max_daily_lot:
+        lot = max_daily_lot
+        adjustments.append(
+            f'DAILY_LOSS_BUDGET_CAP:lot={max_daily_lot:.3f}'
+        )
+
+    if lot > max_trade_lot:
+        lot = max_trade_lot
+        adjustments.append(f'TRADE_RISK_CAP:lot={max_trade_lot:.3f}')
+
     # FIXED: lot caps من TESTING_MODE_LOT_CAPS للـ 1000$
     if TESTING_MODE:
         cap = TESTING_MODE_LOT_CAPS.get(str(size_mode or 'NORMAL').upper(), 0.20)
         lot = min(lot, cap)
         quota = test_mode_can_allocate(lot=lot, size_mode=size_mode)
         if not quota['allowed']:
-            planned = float(quota.get('planned_lot', MIN_LOT))
-            return planned, round(raw_lot, 2), adjustments + [quota['reason']]
-        lot = float(quota['planned_lot'])
+            return 0.0, round(raw_lot, 2), adjustments + [quota['reason']]
+        lot = min(float(quota['planned_lot']), max_daily_lot, max_trade_lot)
         adjustments.append(f"TestMode:{quota['bucket']}|lot={lot:.3f}")
     else:
-        # Conservatively cap lot size for small real accounts and keep demo mode safe.
+        # Conservatively cap lot size for small account balances.
         if float(balance or 0.0) <= 100.0:
             max_lot = min(MAX_LOT, 0.01)
         else:
             max_lot = MAX_LOT
 
-        # بقرار المستخدم: سقف لوت خاص باستراتيجية MICRO تحديدًا، يُطبَّق دائمًا
-        # بغض النظر عن الرصيد أو حساب المخاطرة — راجع core/settings.py::MICRO_MAX_LOT
-        if str(strategy or '').upper() == 'MICRO':
-            max_lot = min(max_lot, MICRO_MAX_LOT)
+        lot = max(MIN_LOT, min(lot, max_lot, max_daily_lot))
 
-        lot = max(MIN_LOT, min(lot, max_lot))
-
-        # =====================================
-        # FER3ON FINAL — MIN-LOT RISK GUARD [SLTP-2]
-        # `lot` was just floored to MIN_LOT if the risk-based raw_lot rounded
-        # below it. On a small account with a wide gold stop, MIN_LOT can
-        # imply MUCH more dollar risk than risk_percent intended (e.g. 0.01
-        # lot × $30 stop = $30 = 15% of a $200 balance vs an intended 0.75%).
-        # Rather than silently open that oversized trade, check the risk
-        # MIN_LOT actually implies against what was intended; skip the trade
-        # (lot=0.0, respected by every caller via the existing `if lot > 0`
-        # convention) if it's too far over budget.
-        # =====================================
-        if lot <= MIN_LOT + 1e-9:
-            implied_risk = lot * sl_points * tick_value
-            risk_cap = risk_amount * MIN_LOT_RISK_MULTIPLE_CAP
-            if risk_amount > 0 and implied_risk > risk_cap:
-                adjustments.append(
-                    f'MIN_LOT_RISK_GUARD:skip '
-                    f'(min_lot_risk=${implied_risk:.2f} > '
-                    f'{MIN_LOT_RISK_MULTIPLE_CAP}x intended=${risk_amount:.2f})'
-                )
-                print(
-                    f'🛑 MIN_LOT_RISK_GUARD | balance=${balance:.0f} sl=${sl_price_dist:.2f} '
-                    f'| MIN_LOT implies ${implied_risk:.2f} risk vs intended ${risk_amount:.2f} '
-                    f'({MIN_LOT_RISK_MULTIPLE_CAP}x cap) | SKIPPING TRADE'
-                )
-                return 0.0, round(raw_lot, 4), adjustments
-
-        implied_risk = lot * sl_points * tick_value
-        if implied_risk > TOTAL_RISK_CAP + 1e-9:
-            cap_factor = (TOTAL_RISK_CAP / (sl_points * tick_value)) if (sl_points * tick_value) > 0 else MIN_LOT
-            capped_lot = max(MIN_LOT, min(float(cap_factor), max_lot))
-            capped_lot = round(round(capped_lot / lot_step) * lot_step, 2)
-            if capped_lot <= 0:
-                capped_lot = MIN_LOT
-            adjustments.append(
-                f'TOTAL_RISK_CAP:cap lot={capped_lot:.2f} '
-                f'(implied_risk=${implied_risk:.2f} > cap=${TOTAL_RISK_CAP:.2f})'
-            )
-            print(
-                f'🛑 TOTAL_RISK_CAP | balance=${balance:.0f} sl=${sl_price_dist:.2f} '
-                f'| implied_risk=${implied_risk:.2f} > cap=${TOTAL_RISK_CAP:.2f} '
-                f'| capping lot to {capped_lot:.2f}'
-            )
-            return capped_lot, round(raw_lot, 4), adjustments
+    lot = int((min(lot, max_trade_lot, max_daily_lot) + 1e-9) / lot_step) * lot_step
+    lot = round(lot, 8)
+    if lot < MIN_LOT:
+        adjustments.append(
+            f'TRADE_RISK_LIMIT_BELOW_MIN_LOT:'
+            f'min_lot_risk=${MIN_LOT * risk_per_lot:.2f} '
+            f'>limit=${trade_risk_limit_usd(balance):.2f}'
+        )
+        return 0.0, round(raw_lot, 4), adjustments
 
     print(
         f'[AI-RISK]'
@@ -671,10 +666,11 @@ def calculate_dynamic_risk(
     market_regime,
 ):
     from core.settings import (
-        BASE_RISK_SCALP,
         BASE_RISK_DAILY,
-        BASE_RISK_SWING,
         BASE_RISK_SMC,
+        BASE_RISK_IMPULSE_RETEST,
+        BASE_RISK_TSM,
+        BASE_RISK_FER3ON_PLUS4,
     )
 
     if cooldown_active():
@@ -693,13 +689,13 @@ def calculate_dynamic_risk(
         return _block('CRISIS_FREEZE')
 
     base = {
-        'SCALP': BASE_RISK_SCALP,
         'DAILY': BASE_RISK_DAILY,
-        'SWING': BASE_RISK_SWING,
         'SMC': BASE_RISK_SMC,
-        'MICRO': BASE_RISK_SCALP * 0.70,
-        'RECOVERY': BASE_RISK_SCALP * 0.50,
-    }.get(strategy, BASE_RISK_SCALP)
+        'IMPULSE_RETEST': BASE_RISK_IMPULSE_RETEST,
+        'TSM': BASE_RISK_TSM,
+        'FER3ON_PLUS4': BASE_RISK_FER3ON_PLUS4,
+        'RECOVERY': BASE_RISK_SMC * 0.50,
+    }.get(strategy, BASE_RISK_SMC)
 
     regime_mult = {
         'TRENDING': 1.00,
@@ -781,7 +777,7 @@ def check_drawdown_limits(balance=0.0, daily_limit=None, weekly_limit=None):
 def evaluate_unified_risk(
     *,
     balance,
-    strategy='SCALP',
+    strategy='SMC',
     requested_risk_percent=0.0,
     sl_dist=0.0,
     symbol='XAUUSD',
@@ -823,7 +819,11 @@ def evaluate_unified_risk(
 
     try:
         from risk.hard_risk_cap import check_hard_risk_cap
-        hard_risk = check_hard_risk_cap(balance, requested_risk_percent, drawdown_status['daily_used'])
+        hard_risk = check_hard_risk_cap(
+            balance,
+            requested_risk_percent,
+            drawdown_status.get('daily_loss_usd'),
+        )
     except Exception as exc:
         hard_risk = {
             'enabled': False,

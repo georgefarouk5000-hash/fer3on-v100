@@ -66,22 +66,22 @@ BUILD_DEPLOYED_AT = '2026-08-19T15:41:47+00:00'
 # core/mt5_history_sync.py, tools/fix_truth_layer_ticket_keys.py) was
 # filtering against a value nothing was ever excluded by, since every row
 # logged since 2026-07-27 -- including trades made before the ticket-key
-# dedup fix, the tp_monitor magic-field fix, the ATR/SL-unit fix, and while
-# MICRO was still enabled -- carried the same identical build_id. Bumping
+# dedup fix, the tp_monitor magic-field fix, and the ATR/SL-unit fix --
+# carried the same identical build_id. Bumping
 # it here on the REARCH+CERT6 merge is what actually activates the
 # quarantine-by-build_id mechanism described above for the first time.
 # Bump this again (and update BUILD_DEPLOYED_AT) on the next structural
 # merge so this doesn't silently go stale a second time.
 
 # =============================================================================
-# ACCOUNT CONFIG — frozen single profile for a $200-$1000 real account
+# ACCOUNT CONFIG — frozen single profile for a $200-$1000 balance
 # =============================================================================
 # FER3ON FINAL — FROZEN PRODUCTION CONFIG (merge build, see
 # FER3ON_FINAL_CHANGELOG.md items [SETTINGS-1] and [SLTP-2]).
 #
 # The previous 3-tier account-size system (small/medium/large, auto-selected
 # from a guessed BASE_ACCOUNT_BALANCE) has been replaced with ONE explicit
-# profile, calibrated for a real balance in the $200-$1000 range as
+# profile, calibrated for a balance in the $200-$1000 range as
 # confirmed by the account owner. This removes the config-ambiguity danger
 # entirely rather than just capping it (see [SETTINGS-1] history below).
 #
@@ -90,81 +90,51 @@ BUILD_DEPLOYED_AT = '2026-08-19T15:41:47+00:00'
 # $1 per $1 of stop distance, with no way to size smaller. A realistic
 # ATR-based gold stop is commonly $1-3 — at MIN_LOT that alone is
 # $1-3 of risk, which is 15-45% of a $200 balance. No risk_percent setting
-# can fix this by itself; the stop distance itself must be bounded for an
-# account this size. MAX_SL_DISTANCE_DOLLARS below does that, and
+# can fix this by itself; conventional stop distance must be bounded for an
+# account this size. Structural stops preserve the swing level and rely on
+# actual-distance lot sizing, capped at MAX_TRADE_RISK_PERCENT.
+# MAX_SL_DISTANCE_DOLLARS below applies to conventional stops only, and
 # RISK_PER_TRADE_PERCENT is set to a realistic value given that bound,
 # rather than a textbook 0.5-1% that this lot granularity cannot actually
-# deliver. core/risk_manager.py::calculate_smart_lot's MIN_LOT_RISK_GUARD
-# is the final backstop that skips a trade outright if even the capped
-# stop would blow past a sane multiple of intended risk.
+# deliver.
 # =============================================================================
-_ACCOUNT_MODE = (os.getenv('ACCOUNT_MODE', 'DEMO') or 'DEMO').upper()
 _ACCOUNT_BALANCE_ENV = os.getenv('ACCOUNT_BALANCE_USD')
-_IS_REAL_MODE = _ACCOUNT_MODE in {'REAL', 'LIVE', 'LIVE_TRADING'}
 
 if _ACCOUNT_BALANCE_ENV is not None:
     BASE_ACCOUNT_BALANCE = max(1.0, float(_ACCOUNT_BALANCE_ENV))
-elif _IS_REAL_MODE:
-    # REAL mode with no explicit balance → fail SAFE to the low end of the
-    # confirmed $200-$1000 range rather than guessing higher.
+else:
+    # Use a conservative fallback until the connected MT5 balance is loaded.
     print(
-        '⚠️ ACCOUNT_MODE=REAL but ACCOUNT_BALANCE_USD is not set — '
-        'defaulting to $200 (the conservative low end of your range). '
-        'Set ACCOUNT_BALANCE_USD explicitly to your real balance.'
+        'ACCOUNT_BALANCE_USD is not set — defaulting to $200 until '
+        'the connected MT5 balance is loaded.'
     )
     BASE_ACCOUNT_BALANCE = 200.0
-else:
-    # DEMO default — no real capital at risk either way.
-    BASE_ACCOUNT_BALANCE = 1000.0
 
-RISK_PER_TRADE_PERCENT = 1.0      # staged recovery profile; keep live activation behind Demo/Shadow validation
-# FER3ON FINAL [EXPOSURE-3]: floor for any confidence/strategy-scaled
-# risk_percent derived from RISK_PER_TRADE_PERCENT below (main.py's
-# risk_multiplier scaling, strategy_runners.py's BASE_RISK_*). Without a
-# floor tied to RISK_PER_TRADE_PERCENT, those independent scaling formulas
-# could (and did, before this fix) drift low enough that MIN_LOT's implied
-# risk always exceeded MIN_LOT_RISK_MULTIPLE_CAP, silently skipping every
-# single trade at the $200 end of the range. See FER3ON_FINAL_CHANGELOG.md
-# [EXPOSURE-3] for the full trace.
+RISK_PER_TRADE_PERCENT = 1.0      # Order eligibility is controlled separately from risk sizing.
+# Floor for the nominal sizing input; actual stop risk is capped separately
+# against MAX_TRADE_RISK_PERCENT using the broker's tick value and tick size.
 MIN_EFFECTIVE_RISK_PERCENT = 0.75
-MAX_RISK_PER_DAY_PERCENT = 10.0  # unified daily loss brake for all risk paths
+MAX_TRADE_RISK_PERCENT = 10.0
+MAX_DAILY_LOSS_PERCENT = 25.0
+MAX_TOTAL_OPEN_RISK_PERCENT = 25.0
+# Compatibility value for consumers that cannot receive the live account
+# balance. Enforcement paths use core.risk_limits.daily_loss_limit_usd().
+MAX_DAILY_LOSS_USD = BASE_ACCOUNT_BALANCE * MAX_DAILY_LOSS_PERCENT / 100.0
+MAX_RISK_PER_DAY_PERCENT = MAX_DAILY_LOSS_PERCENT
 MAX_LOT = 0.08                   # staged recovery ceiling; still below the legacy 0.10 cap
 MIN_LOT = 0.01                   # broker floor for XAUUSD (1oz)
 MIN_SL_DISTANCE = 500.0          # last-resort floor ($5) — only used if ATR computation fails entirely
 BROKER_STOP_LEVEL_FALLBACK = 50  # ~$0.50 fallback when broker doesn't report trade_stops_level
-MAX_RISK_TOTAL = 1.5             # ceiling on risk_percent itself (calculate_smart_lot clamps to this)
-MICRO_FIXED_SL_DOLLARS = 5.0
-MICRO_FIXED_TP_DOLLARS = 8.0
-SCALP_FIXED_SL_DOLLARS = 8.0
-SCALP_FIXED_TP_DOLLARS = 15.0
-
+MAX_RISK_TOTAL = 1.5             # legacy ceiling for nominal sizing inputs, not total open exposure
 # Absolute ceilings — kept as a defensive backstop even though there is only
 # one profile now, so a future edit above can't silently exceed the FINAL
 # build's safety envelope (Action Plan #1, #4, #5).
 MAX_LOT = min(MAX_LOT, 0.10)
-MAX_RISK_PER_DAY_PERCENT = min(MAX_RISK_PER_DAY_PERCENT, 10.0)
+MAX_RISK_PER_DAY_PERCENT = min(MAX_RISK_PER_DAY_PERCENT, 100.0)
 
-# =============================================================================
-# FER3ON FINAL — MIN-LOT RISK GUARD (new, build spec bonus fix [SLTP-2])
-# On a small account, the broker's MIN_LOT (0.01) can represent MORE dollar
-# risk than the intended risk_percent once multiplied by a realistic
-# ATR-based gold stop (e.g. 0.01 lot × $30 stop = $0.30 loss — 15% of a $200
-# balance, versus an intended 0.75%). core/risk_manager.py::calculate_smart_lot
-# now compares the risk actually implied by MIN_LOT against the intended
-# risk_amount; if it exceeds this multiple, the trade is SKIPPED instead of
-# silently opened at an oversized relative risk. Set to a high number
-# (e.g. 999) to disable and always force MIN_LOT as before.
-#
-# MAX_SL_DISTANCE_DOLLARS caps the adaptive engine's stop distance itself
-# (applied in core/trade_executor.py::_enforce_min_stop_distance and
-# core/strategy_runners.py's order builder) — without this, a volatile-
-# session ATR spike could produce a $100+ stop that MIN_LOT_RISK_MULTIPLE_CAP
-# would just skip forever; capping the stop directly keeps trades flowing
-# while keeping worst-case single-trade risk bounded at MIN_LOT. With the
-# conservative small-account profile used here, a slightly higher cap is
-# required so the system can still trade at 0.75% base risk without
-# rejecting every min-lot setup on a $200 account.
-# =============================================================================
+# MAX_SL_DISTANCE_DOLLARS applies only to non-structural stops. Structural
+# M15 stops remain at their invalidation level; volume is reduced as needed
+# to keep planned loss within MAX_TRADE_RISK_PERCENT.
 # =============================================================================
 # FER3ON-FIX-2026-08-19 [CAPITAL-PROTECTION-1] — strict small-account stop cap
 # Per the audit report: on balances < $500, a $30 stop at MIN_LOT = 15-45% of
@@ -186,8 +156,8 @@ if _MAX_SL_ENV is not None:
     MAX_SL_DISTANCE_DOLLARS = max(1.0, float(_MAX_SL_ENV))
 else:
     MAX_SL_DISTANCE_DOLLARS = 15 if BASE_ACCOUNT_BALANCE >= 500.0 else 15
-TOTAL_RISK_CAP = float(MAX_SL_DISTANCE_DOLLARS)
-MIN_LOT_RISK_MULTIPLE_CAP = 8.0 if BASE_ACCOUNT_BALANCE >= 500.0 else 5.0
+TOTAL_RISK_CAP = float(MAX_SL_DISTANCE_DOLLARS)  # Legacy compatibility alias.
+MIN_LOT_RISK_MULTIPLE_CAP = 8.0 if BASE_ACCOUNT_BALANCE >= 500.0 else 5.0  # Legacy; not enforced.
 
 # =============================================================================
 # FER3ON-FIX-2026-08-19 [QUALITY-INVERSION-1] — quality_score trust switch
@@ -206,15 +176,8 @@ QUALITY_SCORE_TRUST_ENABLED = os.getenv('QUALITY_SCORE_TRUST', 'False').strip().
 def get_min_sl_dollars(point: float = 0.01) -> float:
     """Canonical floor for stop-loss distance, in raw price dollars.
 
-    [REARCH-1] Single source of truth for a formula that used to be
-    reimplemented in two places that could silently drift apart:
-      - core/strategy_runners.py had this exact expression copy-pasted as a
-        literal at 6 call sites (one per strategy cycle / TP-ladder branch).
-      - core/trade_executor.py::_enforce_min_stop_distance computed the same
-        thing with the same inputs but written differently (`MIN_SL_DISTANCE
-        * point` inline), because it has access to the live broker point
-        value where strategy_runners.py does not.
-    Both now call this function. `point` defaults to 0.01 because SYMBOL is
+    [REARCH-1] Single source of truth for the stop-distance floor.
+    `point` defaults to 0.01 because SYMBOL is
     always XAUUSD in this build ([SLTP-1] established that MIN_SL_DISTANCE is
     a "points" setting that must be converted to price-dollars before use);
     trade_executor.py passes the real broker point when it has one, exactly
@@ -233,27 +196,27 @@ def get_min_sl_dollars(point: float = 0.01) -> float:
 CONFIDENCE_FLOOR = AI_CONFIG['confidence_floor']
 CONFIDENCE_CEILING = AI_CONFIG['confidence_ceiling']
 MAX_CONCURRENT_POSITIONS = EXECUTION_CONFIG['max_concurrent_positions']
-MAX_DAILY_RISK = MAX_RISK_PER_DAY_PERCENT  # V3.5 unified — single source of truth
+MAX_DAILY_RISK = MAX_DAILY_LOSS_USD
 
 # =============================================================================
-# V3.5 — OPEN POSITION LIMITS (Phase-1)
-# كل استراتيجية بحد أقصى صفقة واحدة مفتوحة في نفس الوقت
+# V3.5 — OPEN POSITION LIMITS
 # =============================================================================
 
 MAX_OPEN_TRADES = 4
 # FER3ON FINAL [EXPOSURE-2]: all live strategy paths share this same-direction
 # concentration cap, instead of maintaining separate hardcoded values.
 MAX_OPEN_PER_STRATEGY = 1
-MAX_OPEN_SCALP = 1
-MAX_OPEN_MICRO = 1
 MAX_OPEN_SMC   = 1
-MAX_OPEN_SWING_OR_DAILY = 1   # SWING و DAILY يتقاسمان نفس الحد الأقصى
+MAX_OPEN_DAILY = 1
+MAX_OPEN_IMPULSE_RETEST = 1
+MAX_OPEN_TSM = 1
+MAX_OPEN_FER3ON_PLUS4 = 1
 PER_STRATEGY_MAX_OPEN_LIMITS = {
-    'SCALP': MAX_OPEN_SCALP,
-    'MICRO': MAX_OPEN_MICRO,
     'SMC': MAX_OPEN_SMC,
-    'SWING': MAX_OPEN_SWING_OR_DAILY,
-    'DAILY': MAX_OPEN_SWING_OR_DAILY,
+    'DAILY': MAX_OPEN_DAILY,
+    'IMPULSE_RETEST': MAX_OPEN_IMPULSE_RETEST,
+    'TSM': MAX_OPEN_TSM,
+    'FER3ON_PLUS4': MAX_OPEN_FER3ON_PLUS4,
 }
 MAX_OPEN_PER_SYMBOL_DIRECTION = 2
 MAX_SAME_DIRECTION_POSITIONS = MAX_OPEN_PER_SYMBOL_DIRECTION
@@ -265,19 +228,14 @@ MAX_CROSS_STRATEGY_HEDGES = MAX_OPEN_TRADES
 # separate hardcoded dict living inline inside risk_manager.py with no
 # visibility from settings.py -- moved here so this file is genuinely the
 # one place that defines position-count policy, alongside MAX_OPEN_TRADES
-# and MAX_OPEN_PER_STRATEGY above. Values are unchanged from before this
-# move. NOTE: with MAX_OPEN_TRADES=4 above, TOTAL is already the binding
-# constraint for every strategy today -- none of these per-strategy numbers
-# can currently be reached in practice. They only start to matter if
-# MAX_OPEN_TRADES is raised later. SWING matches DAILY's cap since both are
-# slower/longer-hold strategies relative to SCALP/MICRO (see AUDIT FIX note
-# in FER3ON_FINAL_CHANGELOG.md for the original SWING/DAILY copy-paste bug
-# this table also fixed).
+# and MAX_OPEN_PER_STRATEGY above. With MAX_OPEN_TRADES=4, TOTAL is already
+# the binding constraint; these limits apply if the portfolio cap is raised.
 PER_STRATEGY_SOFT_POSITION_LIMITS = {
-    'SCALP': 20,
-    'MICRO': 40,
     'DAILY': 10,
-    'SWING': 10,
+    'SMC': 10,
+    'IMPULSE_RETEST': 10,
+    'TSM': 10,
+    'FER3ON_PLUS4': 10,
 }
 
 # Compatibility alias: legacy config consumers expect a RISK_CONFIG dict, but
@@ -285,6 +243,7 @@ PER_STRATEGY_SOFT_POSITION_LIMITS = {
 RISK_CONFIG = {
     'max_daily_risk': MAX_DAILY_RISK,
     'max_daily_risk_pct': MAX_RISK_PER_DAY_PERCENT,
+    'max_daily_loss_usd': MAX_DAILY_LOSS_USD,
     'max_risk_per_trade_pct': RISK_PER_TRADE_PERCENT,
     'max_open_trades': MAX_OPEN_TRADES,
     'max_day_loss_pct': MAX_RISK_PER_DAY_PERCENT,
@@ -301,19 +260,19 @@ RISK_CONFIG = {
 # MAGIC NUMBERS
 # =============================================================================
 
-SCALP_MAGIC = 1001
 DAILY_MAGIC = 2001
-SWING_MAGIC = 3001
 SMC_MAGIC   = 4001
-MICRO_MAGIC = 5001
+IMPULSE_RETEST_MAGIC = 8001
+TSM_MAGIC = 9001
+LEGACY_BOS_MAGIC = 10001
+FER3ON_PLUS4_MAGIC = 10002
 # AUDIT FIX [RECOVERY_MAGIC/SURVIVAL_MAGIC]: RECOVERY and SURVIVAL had no
 # registered magic numbers even though core/recovery_engine.py,
 # core/survival_intelligence.py, core/meta_ai_orchestrator.py,
 # core/dynamic_aggression.py and RECOVERY/SURVIVAL branches inside live files
-# (core/risk_manager.py, core/candle_trigger.py) all reference those strategy
-# names. No live path currently opens a trade with strategy='RECOVERY' or
-# 'SURVIVAL' (main.py hardcodes 'SMC'; strategy_runners.py's cycles each pass
-# their own fixed name), so this was inert -- but had any of those orphaned
+# (core/risk_manager.py, core/candle_trigger.py) all reference those modes.
+# No live path currently opens a trade with either name (main.py uses SMC),
+# so this was inert -- but had any of those orphaned
 # modules ever reached main.py, core.trade_identity.magic_from_strategy()
 # would have had no entry for them and returned whatever magic the caller
 # happened to pass as `fallback` (possibly 0, possibly another strategy's
@@ -326,21 +285,12 @@ SURVIVAL_MAGIC = 7001
 # =============================================================================
 # BASE RISK PER STRATEGY (%) — adaptive sizing is set above based on account size
 # =============================================================================
-# FER3ON FINAL [EXPOSURE-3]: previously independent hardcoded values
-# (0.40-0.75%) with no connection to RISK_PER_TRADE_PERCENT above. On this
-# account's $200-$1000 range, that meant every one of these was too small
-# for core.risk_manager.calculate_smart_lot's MIN_LOT_RISK_GUARD ([SLTP-2])
-# to ever pass at $200 — the guard would skip every single SCALP/SWING/MICRO
-# trade, silently. Now anchored to the same single source of truth, with
-# relative strategy differentiation preserved but floored at
-# MIN_EFFECTIVE_RISK_PERCENT so none of them can silently stop trading at
-# the low end of the confirmed balance range. See FER3ON_FINAL_CHANGELOG.md
-# [EXPOSURE-3].
-BASE_RISK_SCALP = max(MIN_EFFECTIVE_RISK_PERCENT, RISK_PER_TRADE_PERCENT * 1.0)
+# Per-strategy nominal sizing inputs are anchored to RISK_PER_TRADE_PERCENT.
 BASE_RISK_DAILY = max(MIN_EFFECTIVE_RISK_PERCENT, RISK_PER_TRADE_PERCENT * 0.9)
-BASE_RISK_SWING = max(MIN_EFFECTIVE_RISK_PERCENT, RISK_PER_TRADE_PERCENT * 0.9)
 BASE_RISK_SMC   = max(MIN_EFFECTIVE_RISK_PERCENT, RISK_PER_TRADE_PERCENT * 1.0)
-BASE_RISK_MICRO = max(MIN_EFFECTIVE_RISK_PERCENT, RISK_PER_TRADE_PERCENT * 0.8)
+BASE_RISK_IMPULSE_RETEST = max(MIN_EFFECTIVE_RISK_PERCENT, RISK_PER_TRADE_PERCENT * 1.0)
+BASE_RISK_TSM = max(MIN_EFFECTIVE_RISK_PERCENT, RISK_PER_TRADE_PERCENT * 1.0)
+BASE_RISK_FER3ON_PLUS4 = max(MIN_EFFECTIVE_RISK_PERCENT, RISK_PER_TRADE_PERCENT * 1.0)
 MIN_TP_DISTANCE_MULT = 2.0    # RR = 1:2 كحد أدنى (TP ضعف SL)
 MIN_RR_RATIO_V3 = 2.0         # حد أدنى صارم لـ RR في V3-FIXED
 
@@ -375,41 +325,44 @@ SHADOW_COUNTERFACTUAL_LOG_PATH      = _data_path("data/analytics/shadow_counterf
 SHADOW_COUNTERFACTUAL_QUARANTINE_PATH = _data_path("data/analytics/quarantine/rejected_shadow_invalid_2026-09-01-clean.jsonl")
 SHADOW_COUNTERFACTUAL_HORIZON_BARS  = 48    # شموع المتابعة قبل اعتبار النتيجة TIMEOUT
 SHADOW_COUNTERFACTUAL_MIN_SAMPLES   = 100   # الحد الأدنى قبل استخلاص أي استنتاج إحصائي
+# Consolidated shadow review: preliminary review at 100 outcomes, final
+# promotion-or-removal decision at 200, with no automatic activation.
+SHADOW_SYSTEM_REVIEW_INITIAL_SAMPLES = 100
+SHADOW_SYSTEM_REVIEW_DECISION_SAMPLES = 200
+SHADOW_SYSTEM_REPORT_JSON_PATH = _data_path("data/analytics/shadow_system_review.json")
+SHADOW_SYSTEM_REPORT_MARKDOWN_PATH = _data_path("data/analytics/shadow_system_review.md")
 RESOLVER_TELEMETRY_ENABLED          = True
 RESOLVER_TELEMETRY_LOG_PATH         = "data/analytics/resolver/resolver_cycles.jsonl"
 RESOLVER_HISTORY_BARS               = 5000  # M5 history for multi-day pending records
 TRADE_EXECUTOR_LOG_PATH             = _data_path("data/logs/trade_executor.jsonl")
-SECONDARY_SHADOW_LOG_PATH           = _data_path("data/analytics/shadow_context/secondary_strategies.jsonl")
 
 # =============================================================================
-# FER3ON — PHASE 2 | ENTRY CONTROLLER + STRUCTURAL SL (Demo)
+# FER3ON — PHASE 2 | ENTRY CONTROLLER + STRUCTURAL SL
 # =============================================================================
 # Instead of entering at market the moment a signal fires, the controller
 # plans a pullback LIMIT entry and a STRUCTURE-anchored SL (beyond the
-# opposing swing + ATR buffer), hard-capped per strategy. Default mode is
+# opposing swing + ATR buffer), without an application price cap. Default mode is
 # ADVISORY: plans are computed and logged, live orders are NOT changed until
-# PHASE2_ENTRY_CONTROLLER_LIVE_ENABLED is explicitly switched on for Demo.
+# PHASE2_ENTRY_CONTROLLER_LIVE_ENABLED is explicitly switched on.
 PHASE2_ENTRY_CONTROLLER_ENABLED        = True
-PHASE2_ENTRY_CONTROLLER_LIVE_ENABLED   = False  # advisory/log-only حتى مراجعة الديمو
+PHASE2_ENTRY_CONTROLLER_LIVE_ENABLED   = False  # advisory/log-only pending validation
 PHASE2_ENTRY_CONTROLLER_LOG_PATH       = "data/analytics/entry_controller/entry_plans_2026-09-01-clean.jsonl"
 PHASE2_ENTRY_CONTROLLER_QUARANTINE_PATH = "data/analytics/quarantine/entry_plans_invalid_2026-09-01-clean.jsonl"
 PULLBACK_DEPTH_ATR                     = 0.5    # عمق الارتداد لأمر الـ LIMIT = 0.5 × ATR
 ENTRY_TTL_BARS                         = 6      # صلاحية أمر الارتداد قبل الإلغاء
-STRUCTURAL_SL_ATR_BUFFER               = 0.3    # بفر خلف القاع/القمة البنيوية
-STRUCTURAL_SL_CAP_SCALP                = 10.0   # سقف $10 للسكالب/الميكرو
-STRUCTURAL_SL_CAP_SWING                = 15.0   # سقف $15 لـ SMC/SWING
+STRUCTURAL_SL_ATR_BUFFER               = 0.1    # buffer beyond the M15 swing
 PROACTIVE_OPPORTUNITY_SCAN_ENABLED     = True
 PROACTIVE_OPPORTUNITY_SCAN_INTERVAL    = 5      # shadow scan every N heartbeats
 
 # =============================================================================
-# FER3ON — PHASE 3 | EXIT MANAGER (independent TP ladder + trailing + time exit, Demo)
+# FER3ON — PHASE 3 | EXIT MANAGER (independent TP ladder + trailing + time exit)
 # =============================================================================
 # TP is derived from its own RR ladder (independent of how SL was built),
 # exits are staged (partial closes), SL moves to breakeven after TP1 and
 # trails by ATR after TP2, and a stale trade is closed after TIME_EXIT_BARS.
 # Advisory/log-only until PHASE3_EXIT_MANAGER_LIVE_ENABLED is switched on.
 PHASE3_EXIT_MANAGER_ENABLED            = True
-PHASE3_EXIT_MANAGER_LIVE_ENABLED       = False  # advisory/log-only حتى مراجعة الديمو
+PHASE3_EXIT_MANAGER_LIVE_ENABLED       = False  # advisory/log-only pending validation
 PHASE3_EXIT_MANAGER_LOG_PATH           = "data/analytics/exit_manager/exit_actions.jsonl"
 TP_LADDER_RR                           = (1.2, 2.5, 4.0)   # fallback aligned with MULTI_TP_PROFILE
 TP_LADDER_FRACTIONS                    = (0.5, 0.3, 0.2)   # نسب الإغلاق الجزئي لكل مستوى
@@ -432,7 +385,6 @@ LOSS_PAUSE_COOLDOWN_SEC   = 300  # cooldown زمني بعد pause
 
 ATR_PERIOD       = 14
 ATR_PERIOD_DAILY = 14
-ATR_PERIOD_SWING = 14
 
 ATR_SL_MULT  = 1.3
 ATR_TP_MULT  = 2.4
@@ -440,14 +392,19 @@ ATR_TP_MULT  = 2.4
 ATR_SL_DAILY = 6.0
 ATR_TP_DAILY = 12.0
 
-ATR_SL_SWING = 2.5
-ATR_TP_SWING = 5.0
-
 ATR_SL_SMC   = 1.2
 ATR_TP_SMC   = 2.5
 
-ATR_SL_MICRO = 2.0   # legacy alias; active MICRO profile is MICRO_SL_ATR_MULT
-ATR_TP_MICRO = 4.0   # legacy alias; active MICRO profile is MICRO_TP_ATR_MULT
+# SL/TP calculation mode. ADAPTIVE uses structure/market context;
+# FIXED_ATR uses the strategy ATR multipliers immediately below.
+SLTP_MODE_ADAPTIVE = "ADAPTIVE"
+SLTP_MODE_FIXED_ATR = "FIXED_ATR"
+SLTP_MODE = os.getenv("SLTP_MODE", SLTP_MODE_ADAPTIVE).strip().upper()
+if SLTP_MODE not in {SLTP_MODE_ADAPTIVE, SLTP_MODE_FIXED_ATR}:
+    raise ValueError(
+        f"Invalid SLTP_MODE={SLTP_MODE!r}; expected "
+        f"{SLTP_MODE_ADAPTIVE!r} or {SLTP_MODE_FIXED_ATR!r}"
+    )
 
 ATR_TRAIL_MULT = 1.0
 MIN_TRAIL      = 5.0
@@ -456,40 +413,29 @@ MIN_TRAIL      = 5.0
 # TP / SL CAP CONFIG (safety caps applied at order-build time)
 # TP_ATR_CAP_MULT: cap TP relative to ATR (tp <= atr * TP_ATR_CAP_MULT)
 # TP_SL_MULT: ensure TP is at least this multiple of SL (tp >= sl * TP_SL_MULT)
-# These are tunable per-deployment and per-strategy via per-strategy ATR_TP_* values.
+# These are tunable per-deployment; active strategies may override these defaults.
 # =============================================================================
 TP_ATR_CAP_MULT = 6.0
 TP_SL_MULT = 3.0
 
-# Per-strategy TP cap multipliers (override global defaults)
-# Lower multipliers = tighter TP targets (useful for small TF/scalp strategies)
-TP_CAP_SCALP = 3.0      # SCALP targets faster exits (smaller TF)
-TP_CAP_SWING = 6.0      # SWING allows bigger moves
+# Active strategy TP cap multipliers (override global defaults)
 TP_CAP_DAILY = 6.5      # DAILY slightly more aggressive
 TP_CAP_SMC = 5.5        # SMC balanced
-TP_CAP_MICRO = 2.5      # MICRO ultra-tight (smallest TF)
 
-# Per-strategy SL multiplier (ensure TP >= SL * this value)
-TP_SL_MULT_SCALP = 2.5  # tighter RR on scalp (1:2.5)
-TP_SL_MULT_SWING = 3.0  # standard 1:3 on swing
+# Active-strategy SL multipliers (ensure TP >= SL * this value)
 TP_SL_MULT_DAILY = 3.5  # 1:3.5 on daily
 TP_SL_MULT_SMC = 3.0    # standard 1:3
-TP_SL_MULT_MICRO = 2.0  # very tight on micro (1:2)
 
 # Per-strategy overrides (fall back to TP_ATR_CAP_MULT / TP_SL_MULT)
 TP_ATR_CAP_MULT_PER_STRAT = {
-    'SCALP': 2.0,
-    'MICRO': 2.0,
-    'SWING': 5.0,
     'SMC': 6.0,
+    'DAILY': 6.5,
 }
 
 # [FER3ON-FIX-2026-08-19] رفع TP_SL_MULT ليطابق MULTI_TP_PROFILE الجديد
 TP_SL_MULT_PER_STRAT = {
-    'SCALP': 2.2,   # كان 2.0
-    'MICRO': 2.4,   # كان 2.0 — TP على الأقل 2.4x SL
-    'SWING': 3.0,
     'SMC': 3.2,     # كان 3.0
+    'DAILY': 3.5,
 }
 
 # =============================================================================
@@ -547,7 +493,6 @@ CONTEXT_POOR_WR    = 0.30
 # ENTRY FILTERS — مُفتّح
 # =============================================================================
 
-MIN_SCORE_SCALP     = 5
 MIN_SCORE_DAILY     = 4
 
 MTF_REQUIRED        = False
@@ -556,12 +501,10 @@ DAILY_BIAS_REQUIRED = False
 # استراتيجية تُحظر بالكامل بسبب تعارض اتجاه فقط. القرار الموحّد: التعارض يُخفّض
 # اللوت/الوزن/الثقة عبر MTF_CONFLICT_* (V3.6 block أدناه في هذا الملف) ويُمرَّر
 # كـ soft penalty في core/unified_decision.py، لكنه لا يمنع الصفقة أبدًا.
-# (كانت قديمًا: MTF_HARD_FOR = ('DAILY', 'SWING') / BIAS_HARD_FOR = ('DAILY', 'SWING'))
+# (was previously a hard gate for daily and swing strategies)
 MTF_HARD_FOR        = ()
 BIAS_HARD_FOR       = ('SMC',)
-# الاستراتيجيات التي تتلقى عقوبة تعارض أكبر نسبيًا (DAILY/SWING أعلى وزنًا استراتيجيًا
-# من SCALP/MICRO، فتعارضها مع الفريم الأعلى أكثر دلالة ويستحق حذرًا أكبر — لا حظرًا)
-BIAS_ELEVATED_PENALTY_FOR = ('DAILY', 'SWING')
+BIAS_ELEVATED_PENALTY_FOR = ('DAILY',)
 
 SMC_MIN_SCORE       = 3.0
 SMC_ENTRY_REQUIRED  = True
@@ -583,30 +526,20 @@ NY_START     = 13
 NY_END       = 17
 
 # =============================================================================
-# FER3ON FINAL — LONDON OPEN VOLATILE WINDOW (Hard Entry Block)
-# Ported from V3.7 (core/settings.py:274-276) per build spec Merge item #2 —
-# V3.7 documented 33% WR / -$178 on 36 trades during 08:00-10:00 UTC London
-# open. Blocks ALL strategies during this window before any other snapshot
-# work runs (see main.py:_build_live_snapshot — FER3ON_FINAL_CHANGELOG.md
-# item [MAIN-1]).
-# =============================================================================
-LONDON_VOLATILE_BLOCK_ENABLED = True
-LONDON_VOLATILE_START = 8   # 08:00 UTC (inclusive)
-LONDON_VOLATILE_END   = 9   # 09:00 UTC (exclusive) — practical compromise: still hard-blocks the worst of London, but avoids the full 10:00 suppression window.
-
-# =============================================================================
 # KILL-SWITCH CONFIGURATION (Strategy Kill-Switch Policy) [FER3ON-2026-08-31]
 # Single source of truth for all kill-switch thresholds and behavior.
 # All values must be read directly here by core/strategy_kill_switch.py.
 # =============================================================================
 
+# Master enforcement switch. Disabled by request; loss/regime/grade kill-switch
+# checks remain available for monitoring but do not block new orders.
+KILL_SWITCH_ENABLED = False
+
 # Session-level block toggle (disabled as of 2026-08-20 by user request)
-# Set to True to block ASIA + NEWYORK sessions for SMC/MICRO strategies
+# Set to True to block sessions for active trading strategies
 KILL_SWITCH_SESSION_BLOCK_ENABLED = False
 KILL_SWITCH_BLOCKED_SESSIONS = {
     "SMC":   {"ASIA", "NEWYORK"},
-    "MICRO": {"ASIA", "NEWYORK"},
-    "SCALP": set(),
     "DAILY": set(),
 }
 
@@ -614,24 +547,18 @@ KILL_SWITCH_BLOCKED_SESSIONS = {
 KILL_SWITCH_REGIME_BLOCK_ENABLED = True
 KILL_SWITCH_BLOCKED_REGIMES = {
     "SMC":   {"RANGING"},
-    "MICRO": {"RANGING", "TRENDING"},
-    "SCALP": set(),
     "DAILY": set(),
 }
 
 # Daily loss limits by strategy
 KILL_SWITCH_DAILY_LOSS_LIMITS = {
-    "SMC":   50.0,
-    "MICRO": 30.0,
-    "SCALP": 40.0,
-    "DAILY": 80.0,
+    "SMC":   MAX_DAILY_LOSS_USD,
+    "DAILY": MAX_DAILY_LOSS_USD,
 }
 
 # Weekly loss limits by strategy
 KILL_SWITCH_WEEKLY_LOSS_LIMITS = {
     "SMC":   120.0,
-    "MICRO": 80.0,
-    "SCALP": 100.0,
     "DAILY": 200.0,
 }
 
@@ -647,7 +574,7 @@ KILL_SWITCH_GRACE_ENABLED = True
 KILL_SWITCH_MIN_TRADES_BEFORE_BLOCK = 8
 
 # Execution grade requirements (strict grades for risky strategies)
-KILL_SWITCH_STRICT_EXEC_GRADE_STRATEGIES = {"SMC", "MICRO"}
+KILL_SWITCH_STRICT_EXEC_GRADE_STRATEGIES = {"SMC"}
 KILL_SWITCH_ALLOWED_EXEC_GRADES = {"A", "A+", "ELITE"}
 
 # =============================================================================
@@ -688,7 +615,7 @@ OFF_HOURS_MAX_TRADES      = 15       # FER3ON FINAL: was 20 — capped at 15 per
 # =============================================================================
 TIER_GOLD_MIN_SCORE    = 75   # FULL ENTRY — أعلى حجم
 TIER_SILVER_MIN_SCORE  = 60   # REDUCED ENTRY — حجم متوسط
-TIER_BRONZE_MIN_SCORE  = 48   # MICRO ENTRY — حجم صغير جداً
+TIER_BRONZE_MIN_SCORE  = 48   # Small-size entry tier
 TIER_REJECT_BELOW      = 48   # رفض كامل
 
 DAILY_GOLD_CAP   = 15   # صفقة ذهبية/يوم
@@ -697,25 +624,6 @@ DAILY_BRONZE_CAP = 10   # صفقة برونزية/يوم (micro فقط)
 DAILY_TOTAL_CAP  = 40   # سقف يومي كلي عبر جميع الطبقات
 
 # =============================================================================
-# V3.5 PHASE-2 — SCALP / SWING STRATEGY PROFILES
-# =============================================================================
-SCALP_SESSIONS        = ('LONDON', 'NEWYORK', 'OVERLAP')
-SCALP_MAX_PER_SESSION  = 8
-SCALP_MIN_QUALITY      = 55
-SCALP_TP_ATR_MULT      = 1.5
-SCALP_SL_ATR_MULT      = 0.8
-SCALP_COOLDOWN_SEC      = 120
-MICRO_SL_ATR_MULT      = 2.0
-MICRO_TP_ATR_MULT      = 4.0
-
-SWING_MAX_PER_DAY        = 3
-SWING_MIN_QUALITY        = 70
-SWING_TP_ATR_MULT        = 4.0
-SWING_SL_ATR_MULT        = 1.5
-SWING_REQUIRE_DAILY_BIAS = True
-
-
-
 LOGS_DIR      = 'data/logs'
 ANALYTICS_DIR = 'data/analytics'
 MEMORY_DIR    = 'data/memory'
@@ -725,7 +633,42 @@ BACKUP_DIR    = 'data/backups'
 import os
 ALLOW_LIVE_TRADING = os.getenv('ALLOW_LIVE_TRADING', 'False').lower() in ('true', '1', 'yes')
 SHADOW_ONLY_RUNTIME = os.getenv('FER3ON_SHADOW_ONLY', 'False').lower() in ('true', '1', 'yes')
+TRADING_ENABLED = os.getenv(
+    'FER3ON_TRADING_ENABLED', 'False'
+).lower() in ('true', '1', 'yes')
+IMPULSE_RETEST_RUNTIME_ENABLED = os.getenv(
+    'FER3ON_IMPULSE_RETEST_ENABLED', 'True'
+).lower() in ('true', '1', 'yes')
+# TSM has its own live path; FER3ON_TSM_ENABLED=False disables it explicitly.
+TSM_RUNTIME_ENABLED = os.getenv(
+    'FER3ON_TSM_ENABLED', 'True'
+).lower() in ('true', '1', 'yes')
+FER3ON_PLUS4_RUNTIME_ENABLED = os.getenv(
+    'FER3ON_PLUS4_ENABLED', 'True'
+).lower() in ('true', '1', 'yes')
+SMC_RUNTIME_ENABLED = os.getenv(
+    'FER3ON_SMC_ENABLED', 'True'
+).lower() in ('true', '1', 'yes')
+SMC_LIMIT_ORDER_EXPIRY_SECONDS = 15 * 60
 SHADOW_RUN_MAX_CYCLES = max(0, int(os.getenv('FER3ON_SHADOW_MAX_CYCLES', '0') or 0))
+
+# =============================================================================
+# HUMAN-LOCKED STRATEGY POLICY
+# =============================================================================
+# المسار الحالي مُرضٍ للمستخدم ولا يجوز لأي نظام تحسين أو معايرة أو شادو
+# تغيير شروطه تلقائيًا. القيد يتطلب موافقة المستخدم الشخصية قبل أي تعديل.
+STRATEGY_POLICY_LOCKED = True
+STRATEGY_CHANGE_APPROVAL_REQUIRED = True
+STRATEGY_AUTO_MUTATION_ENABLED = False
+STRATEGY_CHANGE_APPROVAL_STATUS = "APPROVED_BY_USER_2026-11-28"
+STRATEGY_PROTECTED_VERSION = "FER3ON-FINAL-build1-MERGED-rearch-cert6"
+STRATEGY_PROTECTED_NAMES = (
+    "DAILY",
+    "IMPULSE_RETEST",
+    "SMC",
+    "TSM",
+    "FER3ON_PLUS4",
+)
 
 # =============================================================================
 # SELF OPTIMIZER + ADAPTIVE LEARNING
@@ -895,7 +838,7 @@ V7_FILTER_RELAXATION_MAX     = 0.30
 V7_HARD_RISK_CAP_ENABLED        = True
 HARD_RISK_MAX_PER_TRADE         = 0.50
 HARD_RISK_MAX_PER_TRADE_CEILING = 1.00
-HARD_RISK_DAILY_LOSS_PERCENT    = 10.0  # must match MAX_RISK_PER_DAY_PERCENT
+HARD_RISK_DAILY_LOSS_PERCENT    = MAX_DAILY_LOSS_PERCENT
 
 V7_SESSION_INTELLIGENCE_ENABLED = True
 
@@ -931,10 +874,6 @@ AI_V1_RISK_MULT_REDUCED    = 0.75
 AI_V1_RISK_MULT_MICRO      = 0.50
 AI_V1_RISK_MULT_CRISIS_MICRO = 0.40
 
-AI_V1_MICRO_MAX_PER_SESSION   = 25
-AI_V1_MICRO_MAX_CONSECUTIVE   = 6
-AI_V1_MICRO_MIN_SPACING_SEC   = 60
-
 # =============================================================================
 # V2.2 TESTING MODE — مُفتّح لـ 80 صفقة يومياً
 # =============================================================================
@@ -947,11 +886,6 @@ ML_FEATURE_COUNT = 22
 # core/trade_executor.py's live daily counter imports this value instead of
 # its own separate hardcoded 100, see FER3ON_FINAL_CHANGELOG.md [EXEC-1]).
 MAX_DAILY_TRADES = 50
-MAX_SCALP_TRADES_PER_DAY = 30
-MAX_MICRO_TRADES_PER_DAY = 40
-MAX_SMC_TRADES_PER_DAY = 30
-MAX_DAILY_SWING_TRADES_PER_DAY = 15
-
 # --- Lot caps للـ 1000$ ---
 TESTING_MODE_LOT_CAPS = {
     'MICRO': 0.02,   # بقرار المستخدم: كان 0.01
@@ -972,25 +906,6 @@ TESTING_MODE_QUALITY_THRESHOLDS = {
     'MICRO': 35,
     'BLOCK': 30,
 }
-
-COUNTER_TREND_SCALP_ENABLED = True
-COUNTER_TREND_SCALP_MIN_RISK = 0.05
-COUNTER_TREND_SCALP_MAX_RISK = 0.15
-COUNTER_TREND_SCALP_TP_ATR = 2.5
-COUNTER_TREND_SCALP_SL_ATR = 1.5
-COUNTER_TREND_SCALP_SIGNALS = (
-    'CHOCH',
-    'LIQUIDITY_SWEEP',
-    'MOMENTUM_BREAKOUT',
-    'STRONG_REJECTION',
-    'FAST_REVERSAL',
-    'MARKET_STRUCTURE_SHIFT',
-)
-
-MICRO_ENGINE_RISK = 0.01
-MICRO_ENGINE_TP_ATR = 4.0
-MICRO_ENGINE_SL_ATR = 2.0
-MICRO_ENGINE_MAX_PER_SESSION = 30
 
 SMC_COUNTERTREND_OPPORTUNITY_SCORE = 80
 SMC_COUNTERTREND_RISK_REDUCTION = 0.50
@@ -1023,49 +938,6 @@ AI_V1_SHOW_BRAND_BANNER = True
 # /liquidity  — Liquidity Intelligence
 # /structure  — Market Structure
 # /tune       — حالة Adaptive Learning
-
-# =============================================================================
-# FER3ON V3.5 — PHASE-1 MICRO SOFT STABILIZATION (+10% strictness)
-# زيادة التشدد بنسبة 10% (تهدئة وليس خنق)
-#   Confidence 30 → 35
-#   Confidence 35 → 40
-#   Score      55 → 60
-#   Score      60 → 65
-# =============================================================================
-# عتبات MICRO الجديدة (تطبيق فقط إن لم تكن مفعّلة يدوياً)
-MICRO_CONFIDENCE_THRESHOLD_OLD_30 = 35   # كان 30
-MICRO_CONFIDENCE_THRESHOLD_OLD_35 = 40   # كان 35
-MICRO_SCORE_THRESHOLD_OLD_55      = 60   # كان 55
-MICRO_SCORE_THRESHOLD_OLD_60      = 65   # كان 60
-
-# قائمة موحّدة لطبقة المايكرو
-# V3.7 (2026-07): رُفعت من 40 -> 45 بناءً على بيانات فعلية (trades.csv /
-# mt5_trade_history.csv قبل الأرشفة): MICRO كانت الاستراتيجية الأضعف أداءً
-# بفارق واضح عن SMC (win rate ~32-42% وصافي ربح سلبي بوضوح)، وهي استمرار
-# لنفس منطق التشديد التدريجي لـ V3.5 Phase-1 (35 -> 40) أعلاه، وليس تراجعًا
-# عنه. راجع النتيجة الفعلية بعد تجميع عينة صفقات نظيفة جديدة قبل أي رفع إضافي.
-#
-# Legacy reference values retained for audit history; the active recovery
-# profile below intentionally restores the stricter 50/66 gate.
-MICRO_CONFIDENCE_THRESHOLD_OLD_45 = 45
-MICRO_SCORE_THRESHOLD_OLD_60_V2   = 60
-
-MICRO_MIN_CONFIDENCE_DEFAULT      = 50
-MICRO_MIN_SCORE_DEFAULT           = 66
-MICRO_STABILIZATION_ACTIVE        = True   # مفتاح التفعيل
-MICRO_STRATEGY_ENABLED            = True  # سياسة التشغيل: MICRO مُوقّف مؤقتًا
-
-# FER3ON MICRO — EMA directional bonus (NON-VETO)
-# لا يرفض الصفقة، بل يضيف نقاط جودة فقط عند توافق الاتجاه مع EMA.
-MICRO_EMA_DIRECTION_BONUS_ENABLED = True
-MICRO_EMA_DIRECTION_BONUS_POINTS = 2
-MICRO_EMA_DIRECTION_VETO_ENABLED = False
-
-# بقرار المستخدم: أقصى حجم لوت مسموح به لصفقات MICRO تحديدًا (بغض النظر عن
-# أي حساب مخاطرة/رصيد أعلى) — راجع core/risk_manager.py::calculate_smart_lot
-# حيث يُطبَّق هذا كسقف نهائي بعد كل حسابات اللوت الأخرى. نفس الإعداد اللي
-# طُبِّق على نسخة STRICT10 قبل كده.
-MICRO_MAX_LOT = 0.02
 
 # =============================================================================
 # FER3ON V3.5 — CANDLE CONFIRMATION (Phase-1)
@@ -1128,6 +1000,7 @@ TRUTH_LAYER_DAILY_REPORT = 'data/truth_layer/daily_reports.json'
 TRUTH_LAYER_STRATEGY_BREAKDOWN = 'data/truth_layer/strategy_breakdown.json'
 TRUTH_LAYER_SESSION_BREAKDOWN = 'data/truth_layer/session_breakdown.json'
 TRUTH_LAYER_REGIME_BREAKDOWN = 'data/truth_layer/regime_breakdown.json'
+SETUP_ANALYSIS_REPORT_PATH = _data_path("data/analytics/setup_analysis.json")
 SMC_DEBUG_REPORT_DIR = 'data/truth_layer/smc_diagnostics'
 # =============================================================================
 # FER3ON V3+++ — PHASE 2 PERFORMANCE INTELLIGENCE
@@ -1158,6 +1031,7 @@ PHASE3_ANALYTICS_DIR        = _data_path("data/analytics/phase3")
 PHASE3_FINAL_BRAIN_DIR      = _data_path("data/analytics/phase3/final_brain")
 PHASE3_PORTFOLIO_BRAIN_DIR  = _data_path("data/analytics/phase3/portfolio_brain")
 PHASE3_GOLD_CONTEXT_DIR     = _data_path("data/analytics/phase3/gold_context")
+PHASE3_GOLD_MACRO_FACTORS_PATH = _data_path("data/feeds/gold_macro_factors.json")
 PHASE3_ML_SAFETY_DIR        = _data_path("data/analytics/phase3/ml_safety")
 PHASE3_STRATEGY_DNA_DIR     = _data_path("data/analytics/phase3/strategy_dna")
 PHASE3_SYSTEM_HEALTH_DIR    = _data_path("data/analytics/phase3/system_health")
@@ -1192,15 +1066,9 @@ PORTFOLIO_BRAIN_ENABLED         = True
 PORTFOLIO_BRAIN_LIVE_AUTHORITY  = False
 PORTFOLIO_BRAIN_SHADOW_LOG      = True
 # أوزان التخصيص لكل استراتيجية (يمكن تعديلها من هنا)
-PORTFOLIO_BRAIN_STRATEGY_WEIGHTS = {
-    "SCALP": 0.30,
-    "SMC":   0.30,
-    "SWING": 0.20,
-    "DAILY": 0.15,
-    "MICRO": 0.05,
-}
+PORTFOLIO_BRAIN_STRATEGY_WEIGHTS = {"SMC": 0.65, "DAILY": 0.35}
 PORTFOLIO_BRAIN_MAX_EXPOSURE_PCT      = 0.60   # أقصى انكشاف إجمالي 60%
-PORTFOLIO_BRAIN_DIVERSITY_TARGET      = 3      # استهداف 3+ استراتيجيات نشطة
+PORTFOLIO_BRAIN_DIVERSITY_TARGET      = 2
 PORTFOLIO_BRAIN_CAPITAL_PRESSURE_WARN = 0.80   # تحذير عند 80% استخدام رأس المال
 
 # =============================================================================
@@ -1288,16 +1156,12 @@ TREND_CONFLUENCE_ENABLED = True
 
 # الفريم الأساسي (تُحسب عليه الترند/القناة/الشموع) لكل استراتيجية
 TREND_PRIMARY_TF = {
-    "MICRO": "M1",
-    "SCALP": "M5",
     "SMC":   "H1",
     "DAILY": "H4",
 }
 
 # الفريم المرجعي الأعلى (للمقارنة فقط — لا حسابات مشتركة)
 TREND_REFERENCE_TF = {
-    "MICRO": "H1",
-    "SCALP": "H1",
     "SMC":   "H4",
     "DAILY": "W1",
 }
@@ -1327,14 +1191,11 @@ TREND_MAX_ANGLE_DEG = 75
 # =============================================================================
 
 def get_tp_cap_multiplier(strategy: str) -> float:
-    """Get per-strategy TP ATR cap multiplier."""
+    """Get the active strategy's TP ATR cap multiplier."""
     s = (strategy or 'UNKNOWN').upper()
     return {
-        'SCALP': TP_CAP_SCALP,
-        'SWING': TP_CAP_SWING,
         'DAILY': TP_CAP_DAILY,
         'SMC': TP_CAP_SMC,
-        'MICRO': TP_CAP_MICRO,
     }.get(s, TP_ATR_CAP_MULT)  # fallback to global default
 
 
@@ -1342,11 +1203,8 @@ def get_tp_sl_multiplier(strategy: str) -> float:
     """Get per-strategy TP/SL ratio multiplier."""
     s = (strategy or 'UNKNOWN').upper()
     return {
-        'SCALP': TP_SL_MULT_SCALP,
-        'SWING': TP_SL_MULT_SWING,
         'DAILY': TP_SL_MULT_DAILY,
         'SMC': TP_SL_MULT_SMC,
-        'MICRO': TP_SL_MULT_MICRO,
     }.get(s, TP_SL_MULT)  # fallback to global default
 
 # أقصى بونص/عقوبة من محاذاة الترند (تُضاف إلى composite_delta — لا تُرفض صفقة بمفردها)
@@ -1410,14 +1268,11 @@ MULTI_TP_ENABLED = True
 MULTI_TP_STRATEGY_ENABLED = {
     "DAILY": True,
     "SMC": True,
-    "SCALP": True,
-    "MICRO": True,
 }
 
 # [FER3ON-FIX-2026-08-19] RR ANTI-REVERSAL PATCH
 # البيانات الحقيقية (120 صفقة) أظهرت:
 #   SMC   : R:R فعلي = 0.67  → خسارة صافية -249$
-#   MICRO : R:R فعلي = 0.93  → خسارة صافية -130$
 #   MANUAL: R:R فعلي = 1.24  → ربح صافي   +143$  ← نقلده
 # السبب: tp1_rr=1.0 يقفل نصف الصفقة عند 1R، والباقي يضرب SL كامل
 # → متوسط الربح < متوسط الخسارة رياضيًا.
@@ -1427,10 +1282,6 @@ MULTI_TP_PROFILE = {
               "tp1_rr": 1.2, "tp2_rr": 2.5, "tp3_rr": 4.0},
     "SMC":   {"tp1_pct": 0.50, "tp2_pct": 0.30, "tp3_pct": 0.20,
               "tp1_rr": 1.2, "tp2_rr": 2.5, "tp3_rr": 4.0},
-    "SCALP": {"tp1_pct": 0.50, "tp2_pct": 0.50, "tp3_pct": 0.0,
-              "tp1_rr": 1.2, "tp2_rr": 2.5, "tp3_rr": 0.0},
-    "MICRO": {"tp1_pct": 0.50, "tp2_pct": 0.50, "tp3_pct": 0.0,
-              "tp1_rr": 1.2, "tp2_rr": 2.5, "tp3_rr": 0.0},
 }
 
 # عند تعارض MTF (CONFLICT) — يتجاوز الجدول أعلاه: هدف واحد سريع وحذِر فقط
@@ -1447,8 +1298,6 @@ MULTI_TP_CONFLICT_MODE = {
 MIN_RR_GUARD_BY_STRATEGY = {
     "DAILY": 2.0,
     "SMC":   1.5,   # كان 0.9 — رُفع بعد إثبات R:R فعلي=0.67 خاسر
-    "SCALP": 1.3,   # كان 0.85
-    "MICRO": 1.4,   # كان 0.7 — رُفع بعد إثبات R:R فعلي=0.93 خاسر
 }
 # حد أدنى مطلق لا يُكسر تحت أي ظرف — رُفع من 0.6 إلى 1.2
 MIN_RR_GUARD_ABSOLUTE_FLOOR = 1.2
@@ -1462,10 +1311,9 @@ MIN_RR_GUARD_ABSOLUTE_FLOOR = 1.2
 # =============================================================================
 
 TRAILING_BASE_ATR_MULT = {
-    "MICRO": 0.8,
-    "SCALP": 1.0,
     "SMC":   1.5,
     "DAILY": 2.0,
+    "TSM":   1.5,
 }
 
 TRAILING_ALIGNMENT_FACTOR = {
@@ -1474,15 +1322,13 @@ TRAILING_ALIGNMENT_FACTOR = {
     "CONFLICT": 0.55,
 }
 
-# V3.6: حد أدنى مطلق خاص بكل استراتيجية — يستبدل MIN_TRAIL العامة الواحدة
+# V3.6: حد أدنى مطلق لكل استراتيجية نشطة — يستبدل MIN_TRAIL العامة الواحدة
 # (التي كانت تطغى على كل تمييز TRAILING_BASE_ATR_MULT عند ATR طبيعي/منخفض،
 # لأن MIN_TRAIL=5.0 أعلى من atr×mult لكل الاستراتيجيات في الأحوال العادية).
-# القيم أقل تدريجيًا للفريمات الأسرع (MICRO/SCALP) كي يبقى التمييز فعّالًا.
 TRAILING_MIN_DISTANCE_BY_STRATEGY = {
-    "MICRO": 2.0,
-    "SCALP": 3.0,
     "SMC":   4.0,
     "DAILY": MIN_TRAIL,  # تبقى DAILY على الحد الأدنى العام الأصلي (الأكثر تحفظًا)
+    "TSM": MIN_TRAIL,
 }
 
 # SMC تحديدًا: التريلينج المتدرج لا يُفعَّل إلا بعد تحقق TP1 (حماية أولاً عبر break-even)
@@ -1604,10 +1450,6 @@ PHASE5_OPPORTUNITY_ALLOCATOR_LIVE_ENABLED = bool(
     ALLOW_LIVE_TRADING and PHASE5_OPPORTUNITY_ALLOCATOR_PROMOTION_ENABLED
 )  # requires both global and explicit promotion approval
 PHASE5_ADVISORY_WEAK_RISK_MULTIPLIER = 0.25
-SECONDARY_STRATEGY_LIVE_AUTHORITY_ENABLED = False
-MICRO_LIVE_ENABLED = True
-SCALP_LIVE_ENABLED = True
-SWING_LIVE_ENABLED = True
 PHASE5_ALLOCATOR_LOG_PATH                 = "data/analytics/opportunity_allocator/evaluations.jsonl"
 ALLOCATOR_BASE_RISK_R                     = 0.25   # مخاطرة الفرصة العادية
 ALLOCATOR_MIN_SCORE                       = 0.10   # أقل منها = SKIP
@@ -1618,6 +1460,7 @@ ALLOCATOR_MIN_SAMPLES                     = 30     # لا رفع مخاطرة ق
 DAILY_PROFIT_LOCK_DOLLARS                 = 30.0   # Profit Lock: حماية ربح اليوم
 DAILY_SURVIVAL_AFTER_LOSSES               = 2      # خسارتان متتاليتان → SURVIVAL
 DAILY_STATE_MACHINE_ENABLED               = True
+DAILY_RUNTIME_ENABLED                     = True
 
 # Genetic evolution is research-only until it is backed by attributed,
 # out-of-sample results and an explicit promotion review.

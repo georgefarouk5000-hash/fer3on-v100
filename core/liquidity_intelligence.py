@@ -13,16 +13,14 @@ from datetime import datetime, timezone
 # الجلسة الآسيوية: 00:00 - 08:00 UTC
 # =========================================
 
-def get_asian_range(symbol):
+def get_asian_range(symbol, *, rates=None):
     """
     يحسب أعلى وأدنى نقطة في الجلسة الآسيوية اليومية.
     يُعيد: {"high": float, "low": float, "valid": bool}
     """
-    now_utc = datetime.now(timezone.utc)
-    current_hour = now_utc.hour
-
-    # نحتاج بيانات M15 لآخر 24 ساعة
-    rates = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_M15, 0, 96)
+    if rates is None:
+        # نحتاج بيانات M15 لآخر 24 ساعة
+        rates = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_M15, 0, 96)
     if rates is None or len(rates) < 10:
         return {"high": 0, "low": 0, "valid": False}
 
@@ -53,7 +51,13 @@ def get_asian_range(symbol):
 # هل اخترق السعر نطاق الجلسة السابقة؟
 # =========================================
 
-def detect_session_sweep(symbol):
+def detect_session_sweep(
+    symbol,
+    *,
+    rates_m5=None,
+    asian_data=None,
+    as_of=None,
+):
     """
     يرصد اختراق نطاق الجلسة الآسيوية
     من قِبل لندن أو نيويورك.
@@ -63,12 +67,19 @@ def detect_session_sweep(symbol):
       "NY_SWEEP_HIGH"      | "NY_SWEEP_LOW"
       "NONE"
     """
-    asian = get_asian_range(symbol)
+    asian = asian_data if asian_data is not None else get_asian_range(symbol)
     if not asian["valid"]:
         return "NONE", asian
 
-    now_hour = datetime.now(timezone.utc).hour
-    rates_m5 = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_M5, 0, 20)
+    if as_of is None:
+        now_hour = datetime.now(timezone.utc).hour
+    else:
+        if as_of.tzinfo is None:
+            raise ValueError("as_of must be timezone-aware")
+        now_hour = as_of.astimezone(timezone.utc).hour
+
+    if rates_m5 is None:
+        rates_m5 = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_M5, 0, 20)
     if rates_m5 is None:
         return "NONE", asian
 
@@ -103,7 +114,7 @@ def detect_session_sweep(symbol):
 # مناطق التجمع — هدف السيولة
 # =========================================
 
-def detect_equal_levels(symbol, tolerance_pips=3.0):
+def detect_equal_levels(symbol, tolerance_pips=3.0, *, rates_h1=None):
     """
     يرصد Equal Highs و Equal Lows في H1.
     مناطق تتجمع فيها السيولة قبل الاختراق.
@@ -111,7 +122,9 @@ def detect_equal_levels(symbol, tolerance_pips=3.0):
     يُعيد:
       {"equal_highs": [price, ...], "equal_lows": [price, ...]}
     """
-    rates = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_H1, 0, 50)
+    rates = rates_h1
+    if rates is None:
+        rates = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_H1, 0, 50)
     if rates is None or len(rates) < 10:
         return {"equal_highs": [], "equal_lows": []}
 
@@ -152,7 +165,15 @@ def _find_equal_levels(prices, tolerance):
 # LIQUIDITY BIAS — الناتج النهائي
 # =========================================
 
-def get_liquidity_bias(symbol):
+def get_liquidity_bias(
+    symbol,
+    *,
+    rates_m15=None,
+    rates_m5=None,
+    rates_h1=None,
+    current_price=None,
+    as_of=None,
+):
     """
     يجمع كل مؤشرات السيولة ويُنتج:
       BIAS:  BUY | SELL | NEUTRAL
@@ -163,13 +184,20 @@ def get_liquidity_bias(symbol):
       - Sweep أسفل القاع ثم صعود → BUY (السيولة أُخذت من الأسفل)
       - Sweep فوق القمة ثم هبوط  → SELL
     """
-    sweep_type, asian = detect_session_sweep(symbol)
-    equal_levels      = detect_equal_levels(symbol)
+    asian = get_asian_range(symbol, rates=rates_m15) if rates_m15 is not None else None
+    sweep_type, asian = detect_session_sweep(
+        symbol,
+        rates_m5=rates_m5,
+        asian_data=asian,
+        as_of=as_of,
+    )
+    equal_levels = detect_equal_levels(symbol, rates_h1=rates_h1)
 
-    current_price = 0
-    tick = mt5.symbol_info_tick(symbol)
-    if tick:
-        current_price = (tick.ask + tick.bid) / 2
+    if current_price is None:
+        current_price = 0
+        tick = mt5.symbol_info_tick(symbol)
+        if tick:
+            current_price = (tick.ask + tick.bid) / 2
 
     bias  = "NEUTRAL"
     score = 7   # neutral default

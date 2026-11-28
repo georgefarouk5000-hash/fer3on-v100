@@ -2,20 +2,55 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any
+
+
+def get_rate_value(rate: Any, field: str, default: Any = None) -> Any:
+    if rate is None:
+        return default
+    try:
+        if isinstance(rate, dict):
+            return rate.get(field, default)
+        value = getattr(rate, field, None)
+        if value is not None:
+            return value
+        return rate[field]
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        return default
 
 
 def get_rate_close(rate: Any) -> float:
     if rate is None:
         return 0.0
     try:
-        if isinstance(rate, dict):
-            return float(rate.get("close", 0.0) or 0.0)
-        if hasattr(rate, "close"):
-            return float(getattr(rate, "close") or 0.0)
-        return float(rate["close"] or 0.0)
+        return float(get_rate_value(rate, "close", 0.0) or 0.0)
     except Exception:
         return 0.0
+
+
+def rates_to_candles(rates: Any) -> list[dict[str, Any]]:
+    candles = []
+    for rate in rates if rates is not None else []:
+        try:
+            raw_time = get_rate_value(rate, "time")
+            if raw_time is None:
+                raw_time = get_rate_value(rate, "timestamp")
+            try:
+                candle_time = datetime.fromtimestamp(
+                    float(raw_time), tz=timezone.utc
+                ).isoformat()
+            except (TypeError, ValueError, OSError, OverflowError):
+                candle_time = str(raw_time or "")
+            candles.append({
+                "time": candle_time,
+                "high": float(get_rate_value(rate, "high", 0) or 0),
+                "low": float(get_rate_value(rate, "low", 0) or 0),
+                "close": float(get_rate_value(rate, "close", 0) or 0),
+            })
+        except (TypeError, ValueError, OverflowError):
+            continue
+    return candles
 
 
 def derive_signal(structure_bias: str, liquidity_bias: str) -> str:

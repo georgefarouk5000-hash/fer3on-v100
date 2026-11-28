@@ -1,9 +1,9 @@
 {
   "pending": [
     {
-      "id": "a92984ef-5c2",
-      "timestamp": "2026-09-04T13:55:57.555573+00:00",
-      "eval_after": 1788531057.5555935,
+      "id": "5539dbca-c61",
+      "timestamp": "2026-11-09T03:42:05.582126+00:00",
+      "eval_after": 1794196625.5821486,
       "symbol": "V7-INTEGRATION",
       "strategy": "INTEGRATION",
       "direction": "BUY",

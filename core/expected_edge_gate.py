@@ -20,15 +20,10 @@ from typing import Dict, Tuple
 
 TRADES_CSV_PATH = "data/history/trades.csv"
 
-# [FER3ON-FIX-2026-08-19 EDGE-CALIB-1] القيم القديمة (SMC 0.49 / MICRO 0.45)
-# كانت محسوبة من صفقات النسخة الفاشلة نفسها — استخدامها يجعل البوابة متفائلة
-# زيادة عن اللازم. حتى تتجمع >= 50 صفقة جديدة من نسخة FIXED نفسها، نستخدم
-# prior متحفظ يجبر R:R أعلى لاجتياز البوابة. حدّث هذه القيم من نتيجة
-# الباك-تيست على بيانات حقيقية (run_backtest.py --csv) مش من التخمين.
+# Conservative win-rate priors for the active strategies. Recalibrate from
+# current-build trade data after at least MIN_SAMPLE_TRADES trades are available.
 DEFAULT_WR = {
-    "SMC":   0.40,
-    "MICRO": 0.40,
-    "SCALP": 0.45,
+    "SMC": 0.40,
     "DAILY": 0.45,
 }
 
@@ -57,6 +52,8 @@ def _load_win_rates() -> Dict[str, float]:
         with path.open("r", encoding="utf-8", errors="ignore") as f:
             for row in csv.DictReader(f):
                 strat = str(row.get("strategy", "")).upper()
+                if strat not in DEFAULT_WR:
+                    continue
                 result = str(row.get("result", "")).upper()
                 if result not in {"WIN", "LOSS"}:
                     continue
@@ -120,7 +117,7 @@ def should_reject_by_edge(
 
 if __name__ == "__main__":
     # اختبار سريع على السيناريوهات المتوقعة
-    for strat in ("SMC", "MICRO", "SCALP", "DAILY"):
+    for strat in ("SMC", "DAILY"):
         for rr in (0.7, 1.0, 1.5, 2.0, 2.5, 3.0):
             ev, ratio = compute_expected_value(strategy=strat, risk_reward=rr, sl_distance=100.0)
             reject, reason, _ = should_reject_by_edge(

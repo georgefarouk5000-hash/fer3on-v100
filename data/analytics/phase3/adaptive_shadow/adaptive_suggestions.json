@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-10-23T05:21:39.902765+00:00",
+  "generated_at": "2026-11-25T05:03:20.702779+00:00",
   "mode": "SHADOW_ADVISORY_ONLY",
   "important_notice": "These are RECOMMENDATIONS ONLY. No changes are applied automatically. Human review and explicit approval required before any live activation.",
   "cannot_change_in_phase3": [
@@ -11,7 +11,87 @@
     "risk_ratios"
   ],
   "confidence_suggestions": [],
-  "session_preferences": {},
-  "strategy_rankings": [],
-  "total_analyzed": 0
+  "session_preferences": {
+    "NEWYORK": {
+      "win_rate": 0.5385,
+      "total_trades": 13,
+      "total_profit": 231.75,
+      "recommended": false,
+      "advisory_note": "Weak session (53.8% WR)"
+    },
+    "OFF_HOURS": {
+      "win_rate": 0.7143,
+      "total_trades": 7,
+      "total_profit": 127.88,
+      "recommended": true,
+      "advisory_note": "Strong session (71.4% WR)"
+    },
+    "ASIA": {
+      "win_rate": 0.3333,
+      "total_trades": 15,
+      "total_profit": 49.82,
+      "recommended": false,
+      "advisory_note": "Weak session (33.3% WR)"
+    },
+    "LONDON": {
+      "win_rate": 0.375,
+      "total_trades": 8,
+      "total_profit": -40.51,
+      "recommended": false,
+      "advisory_note": "Weak session (37.5% WR)"
+    }
+  },
+  "strategy_rankings": [
+    {
+      "strategy": "MANUAL",
+      "win_rate": 0.75,
+      "total_trades": 4,
+      "total_profit": 146.3,
+      "shadow_rank_score": 75.0,
+      "advisory_note": "Prioritize",
+      "approved_for_live": false,
+      "suggested_rank": 1
+    },
+    {
+      "strategy": "IMPULSE_RETEST",
+      "win_rate": 0.6667,
+      "total_trades": 9,
+      "total_profit": 176.89,
+      "shadow_rank_score": 66.67,
+      "advisory_note": "Prioritize",
+      "approved_for_live": false,
+      "suggested_rank": 2
+    },
+    {
+      "strategy": "DAILY",
+      "win_rate": 0.5,
+      "total_trades": 10,
+      "total_profit": 108.62,
+      "shadow_rank_score": 50.0,
+      "advisory_note": "Monitor",
+      "approved_for_live": false,
+      "suggested_rank": 3
+    },
+    {
+      "strategy": "SMC",
+      "win_rate": 0.2857,
+      "total_trades": 14,
+      "total_profit": -48.37,
+      "shadow_rank_score": 28.57,
+      "advisory_note": "Review performance",
+      "approved_for_live": false,
+      "suggested_rank": 4
+    },
+    {
+      "strategy": "TSM",
+      "win_rate": 0.2,
+      "total_trades": 5,
+      "total_profit": -30.2,
+      "shadow_rank_score": 20.0,
+      "advisory_note": "Review performance",
+      "approved_for_live": false,
+      "suggested_rank": 5
+    }
+  ],
+  "total_analyzed": 43
 }

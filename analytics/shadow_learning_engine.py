@@ -1,43 +1,12 @@
-"""
-🌑 Shadow Learning Engine - استخلاص البيانات من الإشارات المرفوضة
-
-Purpose:
-  تحويل الإشارات المرفوضة (40% من الإشارات) إلى بيانات تدريب قيمة.
-  بدلاً من رميها دون استفادة، نتعلم منها لتحسين النموذج.
-
-Architecture:
-  1. قراءة rejected_shadow.jsonl (الإشارات المرفوضة)
-  2. تحليل أسباب الرفض (QUALITY_TRUST_DISABLED, etc.)
-  3. محاكاة ما كان سيحدث لو تم تنفيذها
-  4. تخزين البيانات التدريبية
-  5. توليد رؤى لتحسين النموذج الرئيسي
-
-Data Flow:
-  rejected_shadow.jsonl (input)
-    ↓ (2500+ records)
-  analyze_rejection_reasons()
-  ↓
-  simulate_shadow_outcomes()
-  ↓
-  extract_training_data()
-  ↓
-  shadow_learning_dataset.jsonl (output)
-
-Key Metrics:
-  - total_rejected: عدد الإشارات المرفوضة
-  - rejection_by_gate: توزيع أسباب الرفض
-  - shadow_win_rate: معدل النجاح لو تم تنفيذها
-  - quality_distribution: توزيع جودة الإشارات المرفوضة
-  - learning_insights: رؤى للتحسين
-"""
+"""Analyze rejected signals only after their outcomes are resolved from candles."""
 
 import json
 import os
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple, Any
+from typing import Dict, List, Optional, Any
 from collections import Counter, defaultdict
-from datetime import datetime
-from dataclasses import dataclass, asdict
+from datetime import datetime, timezone
+from dataclasses import dataclass
 import statistics
 
 
@@ -60,11 +29,12 @@ class RejectedSignal:
 
 @dataclass
 class ShadowOutcome:
-    """نتيجة محاكاة الإشارة المرفوضة"""
+    """Outcome resolved against subsequent market candles."""
     signal_id: str
-    simulated_win: bool
-    simulated_pnl: float
-    simulated_rr: float
+    outcome: str
+    is_win: bool
+    price_distance_pnl: float
+    rr_ratio: float
     confidence_level: str  # A+, A, B+, B, C, D
 
 
@@ -75,10 +45,13 @@ class ShadowLearningEngine:
         try:
             from core.settings import SHADOW_COUNTERFACTUAL_LOG_PATH
             self.rejected_file = Path(SHADOW_COUNTERFACTUAL_LOG_PATH)
+            from core.settings import SHADOW_COUNTERFACTUAL_MIN_SAMPLES
+            self.min_samples = max(1, int(SHADOW_COUNTERFACTUAL_MIN_SAMPLES))
         except Exception:
             self.rejected_file = Path(
                 'data/analytics/shadow_counterfactual/rejected_shadow_2026-09-01-clean.jsonl'
             )
+            self.min_samples = 100
         self.training_output = Path('data/analytics/shadow_learning/training_dataset.jsonl')
         self.insights_output = Path('data/analytics/shadow_learning/learning_insights.json')
         self.training_output.parent.mkdir(parents=True, exist_ok=True)
@@ -114,7 +87,7 @@ class ShadowLearningEngine:
         confidences = []
         
         for signal in signals:
-            gate = signal.get('gate', 'UNKNOWN')
+            gate = signal.get('gate') or signal.get('gate_stage', 'UNKNOWN')
             reason = signal.get('reject_reason', 'UNKNOWN')
             quality = signal.get('quality_score', 0.0)
             confidence = signal.get('confidence', 0.0)
@@ -138,43 +111,40 @@ class ShadowLearningEngine:
             }
         }
     
-    def simulate_shadow_outcome(self, signal: Dict[str, Any]) -> ShadowOutcome:
-        """
-        محاكاة نتيجة الإشارة المرفوضة لو تم تنفيذها
-        
-        المنطق:
-          - إذا sl_dist و tp_dist موجودة، نحسب R:R ratio
-          - إذا كانت الإشارة عالية الجودة، احتمالية النجاح أعلى
-          - نولد نتيجة محاكاة بناءً على جودة الإشارة
-        """
-        signal_id = signal.get('signal_id', 'unknown')
-        quality = signal.get('quality_score', 50.0)
-        confidence = signal.get('confidence', 50.0)
-        sl_dist = signal.get('sl_dist', 100.0)
-        tp_dist = signal.get('tp_dist', 100.0)
-        
-        # حساب R:R ratio
-        if sl_dist > 0:
-            rr_ratio = tp_dist / sl_dist
-        else:
-            rr_ratio = 1.0
-        
-        # تحديد احتمالية النجاح بناءً على الجودة والثقة
-        # الصيغة: win_probability = (quality + confidence) / 200
-        win_probability = (quality + confidence) / 200.0
-        
-        # محاكاة النتيجة
-        import random
-        random.seed(hash(signal_id) % 2**32)  # deterministic based on signal_id
-        simulated_win = random.random() < win_probability
-        
-        # حساب P&L المحاكي
-        if simulated_win:
-            simulated_pnl = tp_dist * 0.95  # 95% من الربح المتوقع
-        else:
-            simulated_pnl = -sl_dist * 0.95  # 95% من الخسارة المتوقعة
-        
-        # تحديد مستوى الثقة
+    def resolved_rejected_signals(
+        self,
+        signals: List[Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
+        """Exclude pending and virtual records; use candle-resolved rejections only."""
+        resolved_outcomes = {
+            'WIN', 'LOSS', 'LOSS_INTRABAR_AMBIGUOUS', 'TIMEOUT',
+        }
+        return [
+            signal for signal in signals
+            if isinstance(signal, dict)
+            and signal.get('record_type', 'REJECTED_SHADOW') == 'REJECTED_SHADOW'
+            and str(signal.get('outcome', '')).upper() in resolved_outcomes
+            and ShadowLearningEngine.resolve_shadow_outcome(signal) is not None
+        ]
+
+    @staticmethod
+    def resolve_shadow_outcome(signal: Dict[str, Any]) -> Optional[ShadowOutcome]:
+        """Convert the counterfactual candle resolver's label into analysis data."""
+        outcome_name = str(signal.get('outcome', '')).upper()
+        if outcome_name not in {
+            'WIN', 'LOSS', 'LOSS_INTRABAR_AMBIGUOUS', 'TIMEOUT',
+        }:
+            return None
+
+        try:
+            sl_dist = float(signal.get('sl_dist') or 0)
+            tp_dist = float(signal.get('tp_dist') or 0)
+            quality = float(signal.get('quality_score') or 0)
+        except (TypeError, ValueError):
+            return None
+        if sl_dist <= 0 or tp_dist <= 0:
+            return None
+
         if quality >= 85:
             confidence_level = 'A+'
         elif quality >= 75:
@@ -189,21 +159,28 @@ class ShadowLearningEngine:
             confidence_level = 'C'
         else:
             confidence_level = 'D'
-        
+
         return ShadowOutcome(
-            signal_id=signal_id,
-            simulated_win=simulated_win,
-            simulated_pnl=simulated_pnl,
-            simulated_rr=rr_ratio,
-            confidence_level=confidence_level
+            signal_id=str(signal.get('signal_id', 'unknown')),
+            outcome=outcome_name,
+            is_win=outcome_name == 'WIN',
+            price_distance_pnl=(
+                tp_dist if outcome_name == 'WIN'
+                else -sl_dist if outcome_name in {'LOSS', 'LOSS_INTRABAR_AMBIGUOUS'}
+                else 0.0
+            ),
+            rr_ratio=tp_dist / sl_dist,
+            confidence_level=confidence_level,
         )
     
     def extract_training_data(self, signals: List[Dict]) -> List[Dict[str, Any]]:
-        """استخلاص بيانات التدريب من الإشارات المرفوضة"""
+        """Extract labeled examples from outcomes already resolved against candles."""
         training_data = []
         
         for signal in signals:
-            outcome = self.simulate_shadow_outcome(signal)
+            outcome = self.resolve_shadow_outcome(signal)
+            if outcome is None:
+                continue
             
             training_record = {
                 'signal_id': signal.get('signal_id'),
@@ -213,16 +190,19 @@ class ShadowLearningEngine:
                 'session': signal.get('session'),
                 'confidence': signal.get('confidence'),
                 'quality_score': signal.get('quality_score'),
-                'reject_gate': signal.get('gate'),
+                'reject_gate': signal.get('gate') or signal.get('gate_stage', 'UNKNOWN'),
                 'reject_reason': signal.get('reject_reason'),
                 'sl_dist': signal.get('sl_dist'),
                 'tp_dist': signal.get('tp_dist'),
-                'rr_ratio': outcome.simulated_rr,
-                'simulated_win': outcome.simulated_win,
-                'simulated_pnl': outcome.simulated_pnl,
+                'outcome': outcome.outcome,
+                'outcome_bar': signal.get('outcome_bar'),
+                'outcome_source': 'CANDLE_RESOLVER',
+                'rr_ratio': outcome.rr_ratio,
+                'observed_win': outcome.is_win,
+                'outcome_price_distance_pnl': outcome.price_distance_pnl,
                 'confidence_level': outcome.confidence_level,
                 'learning_type': 'SHADOW',
-                'extracted_at': datetime.utcnow().isoformat()
+                'extracted_at': datetime.now(timezone.utc).isoformat()
             }
             training_data.append(training_record)
         
@@ -235,9 +215,10 @@ class ShadowLearningEngine:
         if not training_data:
             return {}
         
-        # تحليل معدل النجاح المحاكي
-        simulated_wins = sum(1 for t in training_data if t['simulated_win'])
-        simulated_win_rate = simulated_wins / len(training_data) if training_data else 0.0
+        observed_wins = sum(1 for t in training_data if t['observed_win'])
+        observed_win_rate = observed_wins / len(training_data)
+        sample_count = len(training_data)
+        ready = sample_count >= self.min_samples
         
         # تحليل توزيع الثقة
         confidence_dist = Counter(t['confidence_level'] for t in training_data)
@@ -245,7 +226,7 @@ class ShadowLearningEngine:
         # تحليل الأداء حسب الـ regime
         regime_performance = defaultdict(list)
         for t in training_data:
-            regime_performance[t['regime']].append(t['simulated_win'])
+            regime_performance[t.get('regime') or 'UNKNOWN'].append(t['observed_win'])
         
         regime_win_rates = {
             regime: sum(wins) / len(wins) if wins else 0.0
@@ -253,24 +234,24 @@ class ShadowLearningEngine:
         }
         
         # تحليل الأداء حسب الجودة
-        high_quality = [t for t in training_data if t['quality_score'] >= 75]
-        low_quality = [t for t in training_data if t['quality_score'] < 50]
+        high_quality = [t for t in training_data if float(t.get('quality_score') or 0) >= 75]
+        low_quality = [t for t in training_data if float(t.get('quality_score') or 0) < 50]
         
-        high_quality_wr = sum(1 for t in high_quality if t['simulated_win']) / len(high_quality) if high_quality else 0.0
-        low_quality_wr = sum(1 for t in low_quality if t['simulated_win']) / len(low_quality) if low_quality else 0.0
+        high_quality_wr = sum(1 for t in high_quality if t['observed_win']) / len(high_quality) if high_quality else 0.0
+        low_quality_wr = sum(1 for t in low_quality if t['observed_win']) / len(low_quality) if low_quality else 0.0
         
         # التوصيات
         recommendations = []
         
-        if simulated_win_rate > 0.50:
+        if ready and observed_win_rate > 0.50:
             recommendations.append({
                 'priority': 'HIGH',
                 'action': 'خفض معايير QUALITY_TRUST_DISABLED',
-                'reason': f'الإشارات المرفوضة لديها معدل نجاح عالي ({simulated_win_rate:.2%})',
+                'reason': f'الإشارات المرفوضة المحلولة لديها معدل نجاح مرصود ({observed_win_rate:.2%})',
                 'impact': 'قد تزيد الأرباح'
             })
         
-        if high_quality_wr > low_quality_wr + 0.15:
+        if ready and high_quality_wr > low_quality_wr + 0.15:
             recommendations.append({
                 'priority': 'HIGH',
                 'action': 'تشديد معايير جودة الإشارات العالية',
@@ -282,7 +263,7 @@ class ShadowLearningEngine:
         best_regime = max(regime_win_rates.items(), key=lambda x: x[1]) if regime_win_rates else None
         worst_regime = min(regime_win_rates.items(), key=lambda x: x[1]) if regime_win_rates else None
         
-        if best_regime and worst_regime and (best_regime[1] - worst_regime[1]) > 0.20:
+        if ready and best_regime and worst_regime and (best_regime[1] - worst_regime[1]) > 0.20:
             recommendations.append({
                 'priority': 'MEDIUM',
                 'action': f'تكييف استراتيجية السلوك حسب الـ regime',
@@ -291,12 +272,17 @@ class ShadowLearningEngine:
             })
         
         return {
-            'analysis_date': datetime.utcnow().isoformat(),
+            'analysis_date': datetime.now(timezone.utc).isoformat(),
             'total_shadow_records': len(training_data),
-            'simulated_statistics': {
-                'win_rate': simulated_win_rate,
-                'winning_signals': simulated_wins,
-                'avg_pnl': statistics.mean(t['simulated_pnl'] for t in training_data),
+            'sample_count': sample_count,
+            'minimum_samples': self.min_samples,
+            'ready_for_recommendations': ready,
+            'observed_statistics': {
+                'win_rate': observed_win_rate,
+                'winning_signals': observed_wins,
+                'average_outcome_price_distance': statistics.mean(
+                    t['outcome_price_distance_pnl'] for t in training_data
+                ),
                 'avg_rr_ratio': statistics.mean(t['rr_ratio'] for t in training_data)
             },
             'confidence_distribution': dict(confidence_dist),
@@ -339,12 +325,39 @@ class ShadowLearningEngine:
         
         # 1. تحميل الإشارات المرفوضة
         print("\n1️⃣ تحميل الإشارات المرفوضة...")
-        signals = self.load_rejected_signals()
-        print(f"   ✅ تم تحميل {len(signals):,} إشارة مرفوضة")
+        raw_signals = self.load_rejected_signals()
+        signals = self.resolved_rejected_signals(raw_signals)
+        print(
+            f"   ✅ تم تحميل {len(raw_signals):,} سجل؛ "
+            f"منها {len(signals):,} نتيجة محلولة بالشموع"
+        )
         
         if not signals:
-            print("   ⚠️ لا توجد إشارات مرفوضة للتحليل")
-            return {}
+            print("   ⚠️ لا توجد نتائج شموع محلولة؛ لن يتم توليد توصيات")
+            empty_insights = {
+                'generated_at': datetime.now(timezone.utc).isoformat(),
+                'status': 'insufficient_data',
+                'sample_count': 0,
+                'minimum_samples': self.min_samples,
+                'ready_for_recommendations': False,
+                'observed_statistics': {},
+                'recommendations': [],
+            }
+            if not self.save_training_data([]) or not self.save_insights(empty_insights):
+                return {
+                    'status': 'persistence_error',
+                    'signals_analyzed': 0,
+                    'unresolved_signals': len(raw_signals),
+                    'observed_win_rate': None,
+                    'insights': empty_insights,
+                }
+            return {
+                'status': 'insufficient_data',
+                'signals_analyzed': 0,
+                'unresolved_signals': len(raw_signals),
+                'observed_win_rate': None,
+                'insights': empty_insights,
+            }
         
         # 2. تحليل أسباب الرفض
         print("\n2️⃣ تحليل أسباب الرفض...")
@@ -362,18 +375,33 @@ class ShadowLearningEngine:
         # 4. توليد الرؤى
         print("\n4️⃣ توليد رؤى التعلم...")
         insights = self.generate_learning_insights(rejection_analysis, training_data)
-        
-        win_rate = insights.get('simulated_statistics', {}).get('win_rate', 0.0)
-        print(f"   ✅ معدل النجاح المحاكي: {win_rate:.2%}")
+        insights['status'] = 'success'
+
+        win_rate = insights.get('observed_statistics', {}).get('win_rate', 0.0)
+        print(f"   ✅ معدل النجاح المرصود بالشموع: {win_rate:.2%}")
+        if not insights.get('ready_for_recommendations'):
+            print(
+                f"   ⚠️ العينة غير كافية للتوصيات: "
+                f"{len(training_data)}/{self.min_samples}"
+            )
         print(f"   ✅ عدد التوصيات: {len(insights.get('recommendations', []))}")
         
         # 5. حفظ البيانات
         print("\n5️⃣ حفظ البيانات والرؤى...")
-        if self.save_training_data(training_data):
+        data_saved = self.save_training_data(training_data)
+        insights_saved = self.save_insights(insights)
+        if data_saved:
             print(f"   ✅ تم حفظ بيانات التدريب: {self.training_output}")
-        
-        if self.save_insights(insights):
+        if insights_saved:
             print(f"   ✅ تم حفظ الرؤى: {self.insights_output}")
+        if not data_saved or not insights_saved:
+            return {
+                'status': 'persistence_error',
+                'signals_analyzed': len(signals),
+                'training_records': len(training_data),
+                'observed_win_rate': win_rate,
+                'insights': insights,
+            }
         
         # 6. عرض التوصيات
         print("\n6️⃣ التوصيات الرئيسية:")
@@ -387,17 +415,18 @@ class ShadowLearningEngine:
         return {
             'status': 'success',
             'signals_analyzed': len(signals),
+            'unresolved_signals': len(raw_signals) - len(signals),
             'training_records': len(training_data),
-            'simulated_win_rate': win_rate,
+            'observed_win_rate': win_rate,
             'insights': insights
         }
 
 
 def should_apply_shadow_learning() -> bool:
-    """فحص ما إذا كان يجب تطبيق Shadow Learning"""
+    """Return whether enough candle-resolved rejected outcomes exist to analyze."""
     engine = ShadowLearningEngine()
-    signals = engine.load_rejected_signals()
-    return len(signals) > 0
+    signals = engine.resolved_rejected_signals(engine.load_rejected_signals())
+    return len(signals) >= engine.min_samples
 
 
 if __name__ == '__main__':
@@ -406,8 +435,8 @@ if __name__ == '__main__':
     
     # عرض الإحصائيات
     if result.get('status') == 'success':
-        stats = result.get('insights', {}).get('simulated_statistics', {})
+        stats = result.get('insights', {}).get('observed_statistics', {})
         print(f"\n📊 ملخص الإحصائيات:")
         print(f"   • معدل النجاح: {stats.get('win_rate', 0.0):.2%}")
-        print(f"   • متوسط P&L: {stats.get('avg_pnl', 0.0):.2f}")
+        print(f"   • متوسط نتيجة المسافة السعرية: {stats.get('average_outcome_price_distance', 0.0):.2f}")
         print(f"   • متوسط R:R: {stats.get('avg_rr_ratio', 0.0):.2f}")

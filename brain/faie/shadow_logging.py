@@ -50,6 +50,7 @@ def build_shadow_decision(ctx: DecisionContext) -> Decision:
 def log_faie_shadow_decision(
     ctx: DecisionContext,
     *,
+    candidate_id: Optional[str] = None,
     real_decision_summary: Optional[Dict[str, Any]] = None,
     log_path: Optional[str] = None,
 ) -> bool:
@@ -80,6 +81,7 @@ def log_faie_shadow_decision(
             "symbol": getattr(ctx, "symbol", None),
             "strategy": getattr(ctx, "strategy", None),
             "signal": getattr(ctx, "signal", None),
+            "candidate_id": candidate_id,
             "faie_decision": decision.to_dict(),
         }
         if real_decision_summary is not None:
@@ -90,10 +92,8 @@ def log_faie_shadow_decision(
         if parent:
             os.makedirs(parent, exist_ok=True)
 
-        line = json.dumps(row, ensure_ascii=False, default=str)
-        with open(path, "a", encoding="utf-8") as fh:
-            fh.write(line + "\n")
-        return True
+        from core.trade_event_ledger import append_candidate_record
+        return append_candidate_record(path, row)
     except Exception:
         # Deliberately broad and deliberately silent to the caller's
         # control flow: a FAIE logging failure must never surface as an

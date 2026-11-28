@@ -38,10 +38,7 @@ def _to_float(value):
 
 
 def _strategy_soft_floor(strategy):
-    normalized = str(strategy or "UNKNOWN").upper()
-    # بقرار المستخدم: MICRO فقط رُفعت +10% (43 → 47). SCALP سيبت زي ما هي
-    # لأن الطلب كان "تشديد المايكرو فقط".
-    return {"SCALP": 45, "MICRO": 47}.get(normalized, QUALITY_SOFT_FLOOR)
+    return QUALITY_SOFT_FLOOR
 
 
 def _session_floor(session, strategy):
@@ -84,7 +81,7 @@ def calculate_quality_score(
     يحسب جودة الصفقة (0-100) من 6 عوامل:
       Daily Bias     (0-20)
       MTF Consensus  (0-20)
-      SMC Strength   (0-20) — SCALP/SMC فقط
+      SMC Strength   (0-20) — SMC only
       Session        (0-10)
       Market Regime  (0-10)
       Candle Trigger (0-20)
@@ -105,7 +102,7 @@ def calculate_quality_score(
     score += mtf_pts.get(mtf_strength, 0)
 
     # 3) SMC STRENGTH
-    if strategy in ("SCALP", "SMC"):
+    if str(strategy or "").upper() == "SMC":
         max_possible += 20
         smc_pts = min(int(smc_strength / 9 * 20), 20)
         score += smc_pts
@@ -207,8 +204,7 @@ def evaluate_quality_gate(
 
         context_boost = int(bool(smc_entry_confirmed)) + int(bool(candle_trigger_confirmed))
         if (
-            str(strategy or "UNKNOWN").upper() != "MICRO"
-            and quality_score >= micro_threshold
+            quality_score >= micro_threshold
             and int(confidence_pct or 0) >= 50
             and (context_boost > 0 or _to_float(sweep_probability) > 80 or _to_float(missed_opportunity_score) > 60)
         ):
@@ -229,7 +225,7 @@ def evaluate_quality_gate(
                 "reason": f"TESTING_REDUCED:{quality_score}>={reduced_threshold}",
             }
 
-        min_confidence = 40 if str(strategy or "UNKNOWN").upper() == "MICRO" else 50
+        min_confidence = 50
         if quality_score >= micro_threshold and int(confidence_pct or 0) >= min_confidence:
             return {
                 "approved": True,
@@ -297,14 +293,14 @@ def evaluate_quality_gate(
         }
 
     reduced_threshold = max(final_floor, strict_threshold + 1)
-    # FER3ON FINAL: this SMC/SCALP fast-pass bypasses the floor logic entirely
+    # FER3ON FINAL: this SMC fast-pass bypasses the floor logic entirely
     # at a flat quality>=45 — excluded during NEWYORK so no path can dodge
     # NEWYORK_MIN_QUALITY (see [QUALITY-1]).
     if (
         not is_newyork
         and quality_score >= max(45.0, final_floor - 2.0)
         and int(confidence_pct or 0) >= 45
-        and str(strategy or "UNKNOWN").upper() in {"SMC", "SCALP"}
+        and str(strategy or "UNKNOWN").upper() == "SMC"
     ):
         return {
             "approved": True,
@@ -331,16 +327,6 @@ def evaluate_quality_gate(
         and not weak_bypass_blocked_in_newyork
     )
     if reduced_bypass or weak_bypass_ok:
-        is_micro = str(strategy or "UNKNOWN").upper() == "MICRO"
-        # MICRO strategy: دائماً EXECUTE_MICRO (وليس EXECUTE_REDUCED) مع multiplier 0.50
-        if is_micro:
-            return {
-                "approved": True,
-                "mode": "EXECUTE_MICRO",
-                "threshold": reduced_threshold,
-                "risk_multiplier": TESTING_MODE_RISK_MULTIPLIERS.get("MICRO", 0.50),
-                "reason": f"{floor_log} | QUALITY_MICRO:{quality_score} | AI_BYPASS={ai_confident}",
-            }
         return {
             "approved": True,
             "mode": "EXECUTE_REDUCED",
@@ -350,17 +336,11 @@ def evaluate_quality_gate(
         }
 
     if quality_score >= final_floor:
-        is_micro = str(strategy or "UNKNOWN").upper() == "MICRO"
-        adaptive_mult = (
-            TESTING_MODE_RISK_MULTIPLIERS.get("MICRO", 0.50)
-            if is_micro
-            else TESTING_MODE_RISK_MULTIPLIERS.get("REDUCED", 0.75)
-        )
         return {
             "approved": True,
             "mode": "ADAPTIVE_PASS",
             "threshold": final_floor,
-            "risk_multiplier": adaptive_mult,
+            "risk_multiplier": TESTING_MODE_RISK_MULTIPLIERS.get("REDUCED", 0.75),
             "reason": f"{floor_log} | QUALITY_ADAPTIVE:{quality_score}>={final_floor}",
         }
 

@@ -76,6 +76,8 @@ class TradeRecord:
     composite_score: float = 0.0
     duration_sec: float = 0.0
     exit_reason: str = ""
+    entry_reason: str = ""
+    entry_conditions: List[str] = field(default_factory=list)
     is_win: bool = False
     build_id: str = ""
     extra: Dict[str, Any] = field(default_factory=dict)
@@ -369,15 +371,15 @@ def acceptance_smoke_test() -> Dict[str, Any]:
 
     base_time = datetime(2025, 1, 1, 10, 0, 0, tzinfo=timezone.utc)
     trades = [
-        TradeRecord(ticket=1, strategy="SCALP", direction="BUY", session="LONDON",
+        TradeRecord(ticket=1, strategy="SMC", direction="BUY", session="LONDON",
                     regime="TRENDING", open_time=base_time.isoformat(),
                     close_time=(base_time.replace()).isoformat(), profit=12.0, risk_percent=0.5,
                     rr_achieved=2.0, duration_sec=300, is_win=True),
-        TradeRecord(ticket=2, strategy="SCALP", direction="SELL", session="LONDON",
+        TradeRecord(ticket=2, strategy="SMC", direction="SELL", session="LONDON",
                     regime="TRENDING", open_time=base_time.isoformat(),
                     close_time=base_time.isoformat(), profit=-6.0, risk_percent=0.5,
                     rr_achieved=1.0, duration_sec=300, is_win=False),
-        TradeRecord(ticket=3, strategy="MICRO", direction="BUY", session="NEW_YORK",
+        TradeRecord(ticket=3, strategy="DAILY", direction="BUY", session="NEW_YORK",
                     regime="RANGING", open_time=base_time.isoformat(),
                     close_time=base_time.isoformat(), profit=3.0, risk_percent=0.2,
                     rr_achieved=2.5, duration_sec=120, is_win=True),

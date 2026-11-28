@@ -1,5 +1,11 @@
-# 🎯 FER3ON Phase 3 Complete — GO LIVE NOW ✅✅✅
-**Date**: 2026-08-31 | **Status**: PRODUCTION READY
+# FER3ON Phase 3 — Historical Go-Live Notes (2026-08-31)
+
+> **Deprecated: do not use this document as authorization or instructions for live trading.**
+> Its performance claims and readiness status are historical and have not been
+> verified against the current build. The current local certification report
+> records negative net profit and a profit factor below 1. Validate changes in
+> Shadow/Demo mode, review the current risk limits, and independently assess
+> out-of-sample results before considering any live deployment.
 
 ---
 
@@ -172,26 +178,16 @@ python -c "from core.mt5_compat import MT5_AVAILABLE; print(f'MT5: {MT5_AVAILABL
 - Ranks signals: EXCELLENT → GOOD → FAIR → WEAK
 - Rejects WEAK signals (~30%)
 - Sizes others: 100% → 70% → 40% → 0%
-- Result: 84% reduction in drawdown!
+- Backtest results do not establish live performance or guarantee reduced drawdown.
 
 ---
 
-# 📊 Proof: Backtest Results
+# ⚠️ Backtest Limitations
 
-**2000 bars tested with FULL allocator:**
-
-| Metric | Value |
-|---|---|
-| Win Rate | 63.2% ✅ |
-| Profit Factor | 4.233 (improved) ✅ |
-| Max Drawdown | $480 (4.8% - was $3,040 / 30%) ✅✅✅ |
-| Sharpe Ratio | 10.024 (improved) ✅ |
-| Ruin Probability | 0.0% ✅ |
-| Grade | EXCELLENT ✅ |
-
-**Key Achievement**: Maintained win rate while cutting drawdown by 84%
-
-See [BACKTEST_ALLOCATOR_COMPARISON_2026_08_31.md](BACKTEST_ALLOCATOR_COMPARISON_2026_08_31.md) for details.
+Historical backtest reports were removed during project cleanup. Any past
+backtest metrics are exploratory and must not be treated as evidence of
+live performance or as a reason to trade real funds. See
+[BACKTEST_VALIDITY_NOTICE.md](BACKTEST_VALIDITY_NOTICE.md) for limitations.
 
 ---
 
@@ -199,7 +195,7 @@ See [BACKTEST_ALLOCATOR_COMPARISON_2026_08_31.md](BACKTEST_ALLOCATOR_COMPARISON_
 
 ## Quick Links
 - **Startup Guide**: [LIVE_TRADING_STARTUP_GUIDE_2026_08_31.md](LIVE_TRADING_STARTUP_GUIDE_2026_08_31.md)
-- **Backtest Analysis**: [BACKTEST_ALLOCATOR_COMPARISON_2026_08_31.md](BACKTEST_ALLOCATOR_COMPARISON_2026_08_31.md)
+- **Backtest Caveats**: [BACKTEST_VALIDITY_NOTICE.md](BACKTEST_VALIDITY_NOTICE.md)
 - **Code Files**:
   - [main.py](main.py) — Main trading loop
   - [core/opportunity_allocator.py](core/opportunity_allocator.py) — Allocator engine
@@ -328,7 +324,6 @@ python main.py
 
 **Questions?** See [LIVE_TRADING_STARTUP_GUIDE_2026_08_31.md](LIVE_TRADING_STARTUP_GUIDE_2026_08_31.md)
 
-**Detailed Analysis?** See [BACKTEST_ALLOCATOR_COMPARISON_2026_08_31.md](BACKTEST_ALLOCATOR_COMPARISON_2026_08_31.md)
+**Backtest Caveats?** See [BACKTEST_VALIDITY_NOTICE.md](BACKTEST_VALIDITY_NOTICE.md)
 
 **Want to understand the code?** Check the inline comments in [core/opportunity_allocator.py](core/opportunity_allocator.py)
-

@@ -25,6 +25,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import time
 from dataclasses import asdict, dataclass, field
@@ -40,6 +41,7 @@ from core.settings import (
     GOLD_CONTEXT_MAX_POSITIVE_INFLUENCE,
     GOLD_CONTEXT_SHADOW_LOG,
     PHASE3_GOLD_CONTEXT_DIR,
+    PHASE3_GOLD_MACRO_FACTORS_PATH,
 )
 
 _SHADOW_LOG_FILE = os.path.join(PHASE3_GOLD_CONTEXT_DIR, "shadow_gold_context.jsonl")
@@ -99,6 +101,72 @@ class GoldContextOutput:
     warnings: List[str] = field(default_factory=list)
     mode: str = "SHADOW"
     timestamp: float = field(default_factory=time.time)
+
+
+def load_gold_macro_factors(
+    path: str = PHASE3_GOLD_MACRO_FACTORS_PATH,
+    *,
+    now: Optional[datetime] = None,
+) -> Tuple[Optional[GoldMacroFactors], str]:
+    """Load validated, timestamped macro inputs; never manufacture neutral data."""
+    try:
+        with open(path, "r", encoding="utf-8") as source_file:
+            data = json.load(source_file)
+    except FileNotFoundError:
+        return None, "macro feed file not found"
+    except (OSError, json.JSONDecodeError) as error:
+        return None, f"macro feed could not be read: {error}"
+
+    if not isinstance(data, dict):
+        return None, "macro feed must be a JSON object"
+
+    sampled_at = data.get("sampled_at")
+    provider = data.get("source")
+    factor_values = data.get("factors")
+    if not isinstance(sampled_at, str) or not isinstance(provider, str) or not provider.strip():
+        return None, "macro feed requires sampled_at and a non-empty source"
+    if not isinstance(factor_values, dict):
+        return None, "macro feed requires a factors object"
+
+    try:
+        sampled_time = datetime.fromisoformat(sampled_at.replace("Z", "+00:00"))
+        if sampled_time.tzinfo is None:
+            return None, "macro feed sampled_at must include a timezone"
+        current_time = now or datetime.now(timezone.utc)
+        if current_time.tzinfo is None:
+            return None, "current time must include a timezone"
+        age_hours = (current_time - sampled_time).total_seconds() / 3600
+    except (TypeError, ValueError) as error:
+        return None, f"macro feed sampled_at is invalid: {error}"
+
+    if age_hours < -5 / 60:
+        return None, "macro feed timestamp is in the future"
+    if age_hours > 72:
+        return None, f"macro feed is stale ({age_hours:.1f} hours old)"
+
+    factor_names = (
+        "dxy_trend",
+        "real_yields",
+        "cpi_pressure",
+        "nfp_momentum",
+        "fomc_stance",
+        "geopolitical",
+        "rate_differential",
+    )
+    validated: Dict[str, float] = {}
+    for name in factor_names:
+        value = factor_values.get(name)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return None, f"macro factor {name} must be numeric"
+        if not math.isfinite(value) or not -100 <= value <= 100:
+            return None, f"macro factor {name} must be finite and between -100 and 100"
+        validated[name] = float(value)
+
+    return GoldMacroFactors(
+        **validated,
+        data_freshness_hours=max(0.0, age_hours),
+        source=provider.strip(),
+    ), "available"
 
 
 # =============================================================================
@@ -191,6 +259,7 @@ def _determine_signal_alignment(context_influence: float, signal: str) -> str:
 def evaluate_gold_context(
     factors: Optional[GoldMacroFactors] = None,
     signal: str = "UNKNOWN",
+    candidate_id: Optional[str] = None,
 ) -> GoldContextOutput:
     """
     تقييم السياق الماكرو لـ XAUUSD في وضع Shadow.
@@ -205,7 +274,11 @@ def evaluate_gold_context(
         )
 
     if factors is None:
-        factors = GoldMacroFactors()  # محايد افتراضي
+        return GoldContextOutput(
+            gold_context_score=50.0,
+            warnings=["Macro data unavailable; no observed macro score was calculated"],
+            mode="SHADOW_DATA_UNAVAILABLE",
+        )
 
     raw_score, factor_scores = _compute_weighted_context(factors)
     decayed_score = _apply_freshness_decay(raw_score, factors.data_freshness_hours)
@@ -244,13 +317,14 @@ def evaluate_gold_context(
         _ensure_dirs()
         record = {
             "ts": datetime.now(timezone.utc).isoformat(),
+            "candidate_id": candidate_id,
             "factors": asdict(factors),
             "output": asdict(output),
             "signal": signal,
         }
         try:
-            with open(_SHADOW_LOG_FILE, "a", encoding="utf-8") as f:
-                f.write(json.dumps(record, ensure_ascii=False) + "\n")
+            from core.trade_event_ledger import append_candidate_record
+            append_candidate_record(_SHADOW_LOG_FILE, record)
         except Exception as e:
             print(f"[GOLD_CONTEXT] Log error: {e}")
 
@@ -267,7 +341,7 @@ def evaluate_gold_context(
 
 
 def build_neutral_factors() -> GoldMacroFactors:
-    """يُعيد عوامل محايدة (الافتراضي عند عدم توفر بيانات ماكرو)."""
+    """Construct neutral factors only when a caller explicitly requests them."""
     return GoldMacroFactors()
 
 
@@ -282,5 +356,6 @@ def get_gold_context_status() -> Dict[str, Any]:
         "max_positive_influence": GOLD_CONTEXT_MAX_POSITIVE_INFLUENCE,
         "max_negative_influence": GOLD_CONTEXT_MAX_NEGATIVE_INFLUENCE,
         "factor_weights": GOLD_CONTEXT_FACTOR_WEIGHTS,
+        "macro_feed_path": PHASE3_GOLD_MACRO_FACTORS_PATH,
         "note": "Modifier only — never standalone entry condition or hard blocker",
     }

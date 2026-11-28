@@ -30,7 +30,7 @@ this pass.
 
 from __future__ import annotations
 
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 
 # Reference snapshot only -- NOT read by get_risk_policy() below. Documents
@@ -38,9 +38,10 @@ from typing import Any, Dict
 # something to check in isolation, without importing core.settings.
 # [FER3ON-2026-08-31] Updated to match actual live values in settings.py
 DEFAULT_RISK_POLICY: Dict[str, Any] = {
+    "max_daily_loss_usd": 100.0,
     "max_daily_risk_pct": 10.0,
     "max_position_risk_pct": 1.0,
-    "max_total_risk_pct": 10.0,
+    "max_total_risk_pct": 1.5,
     "max_open_trades": 4,
     "max_daily_trades": 50,
     "max_open_per_strategy": 1,
@@ -58,7 +59,7 @@ DEFAULT_RISK_POLICY: Dict[str, Any] = {
 }
 
 
-def get_risk_policy() -> Dict[str, Any]:
+def get_risk_policy(balance: Optional[float] = None) -> Dict[str, Any]:
     """Return the canonical risk policy, read live from core.settings.
 
     Every field is sourced directly from core.settings (or from
@@ -67,11 +68,19 @@ def get_risk_policy() -> Dict[str, Any]:
     a value that disagrees with what the live path actually enforces.
     """
     from core import settings as _settings
+    from core.risk_limits import daily_loss_limit_usd
+
+    reference_balance = float(balance or _settings.BASE_ACCOUNT_BALANCE)
 
     return {
+        "max_daily_loss_usd": daily_loss_limit_usd(reference_balance),
+        "daily_limit_balance_reference": reference_balance,
+        "max_daily_loss_pct": _settings.MAX_DAILY_LOSS_PERCENT,
+        "max_trade_risk_pct": _settings.MAX_TRADE_RISK_PERCENT,
         "max_daily_risk_pct": _settings.MAX_RISK_PER_DAY_PERCENT,
         "max_position_risk_pct": _settings.RISK_PER_TRADE_PERCENT,
-        "max_total_risk_pct": _settings.MAX_RISK_PER_DAY_PERCENT,
+        "max_total_risk_pct": _settings.MAX_TOTAL_OPEN_RISK_PERCENT,
+        "max_nominal_trade_risk_pct": _settings.MAX_RISK_TOTAL,
         "max_open_trades": _settings.MAX_OPEN_TRADES,
         "max_daily_trades": _settings.MAX_DAILY_TRADES,
         "max_open_per_strategy": _settings.MAX_OPEN_PER_STRATEGY,
@@ -93,6 +102,7 @@ def validate_risk_policy(policy: Dict[str, Any]) -> bool:
     """Validate the risk policy structure and sanity bounds."""
     required_keys = {
         "max_daily_risk_pct",
+        "max_daily_loss_usd",
         "max_position_risk_pct",
         "max_total_risk_pct",
         "max_open_trades",
@@ -116,6 +126,7 @@ def validate_risk_policy(policy: Dict[str, Any]) -> bool:
         return False
 
     checks = [
+        ("max_daily_loss_usd", 0.0, 1000000.0),
         ("max_daily_risk_pct", 0.0, 100.0),
         ("max_position_risk_pct", 0.0, 10.0),
         ("max_total_risk_pct", 0.0, 100.0),
@@ -138,9 +149,6 @@ def validate_risk_policy(policy: Dict[str, Any]) -> bool:
             return False
         if value < low or value > high:
             return False
-
-    if policy["max_total_risk_pct"] < policy["max_daily_risk_pct"]:
-        return False
 
     if not isinstance(policy["loss_pause_require_fresh"], bool):
         return False

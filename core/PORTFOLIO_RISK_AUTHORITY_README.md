@@ -39,7 +39,7 @@ Execution
 
 ```
 DAILY = BUY
-SCALP = SELL
+SMC = SELL
 
 هذا ليس Conflict.
 هذا Portfolio Diversification.

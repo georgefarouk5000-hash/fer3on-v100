@@ -53,7 +53,7 @@ def analyze_market_condition(symbol, atr, market_regime):
 
     elif market_regime == "TRENDING":
         condition = "TRENDING"
-        adaptations.append("TRENDING: SCALP + SWING مناسبان")
+        adaptations.append("TRENDING: SMC مناسب مع ضبط الحجم حسب المخاطر")
 
     elif market_regime == "RANGING":
         condition = "RANGING"
@@ -63,12 +63,12 @@ def analyze_market_condition(symbol, atr, market_regime):
     # أفضل استراتيجية لكل حالة
     # =========================================
     CONDITION_STRATEGY = {
-        "TRENDING": "SCALP",
+        "TRENDING": "SMC",
         "RANGING":  "SMC",
         "VOLATILE": "DAILY",
         "THIN":     "SMC",
         "CRISIS":   "SMC",
-        "NORMAL":   "SCALP",
+        "NORMAL":   "SMC",
     }
 
     best_strategy = CONDITION_STRATEGY.get(condition, "SMC")
@@ -242,7 +242,7 @@ def suggest_alternative_action(
     بدلاً من الانتظار السلبي.
 
     يُعيد:
-      action    : WAIT | SWITCH_STRATEGY | REDUCE_SIZE | SCALP_RANGE
+      action    : WAIT | SWITCH_STRATEGY | REDUCE_SIZE
       advice    : نص الاقتراح
     """
     block_reason = brain_blocked if isinstance(brain_blocked, str) else "UNKNOWN"
@@ -262,8 +262,8 @@ def suggest_alternative_action(
     if "NO_VALID_SIGNALS" in block_reason:
         if market_condition == "RANGING":
             return {
-                "action": "SCALP_RANGE",
-                "advice": "🔄 السوق في Range — ابحث عن OB عند الحدود"
+                "action": "REDUCE_SIZE",
+                "advice": "🔄 السوق في Range — خفّض الحجم وانتظر تأكيد البنية"
             }
         else:
             return {

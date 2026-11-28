@@ -292,6 +292,7 @@ def evaluate_strategy_shadow(
     strategy: str,
     session: str = "UNKNOWN",
     regime: str = "UNKNOWN",
+    candidate_id: Optional[str] = None,
 ) -> StrategyDNAOutput:
     """
     تقييم استراتيجية في وضع Shadow.
@@ -349,6 +350,7 @@ def evaluate_strategy_shadow(
         _ensure_dirs()
         record = {
             "ts": datetime.now(timezone.utc).isoformat(),
+            "candidate_id": candidate_id,
             "strategy": strategy,
             "session": session,
             "regime": regime,
@@ -359,8 +361,8 @@ def evaluate_strategy_shadow(
             },
         }
         try:
-            with open(_SHADOW_LOG_FILE, "a", encoding="utf-8") as f:
-                f.write(json.dumps(record, ensure_ascii=False) + "\n")
+            from core.trade_event_ledger import append_candidate_record
+            append_candidate_record(_SHADOW_LOG_FILE, record)
         except Exception as e:
             print(f"[STRATEGY_DNA] Log error: {e}")
 

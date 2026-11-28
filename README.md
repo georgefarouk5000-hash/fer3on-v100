@@ -1,9 +1,9 @@
-# 🏛️ FER3ON-AI-V3.5+++ — Institutional Personal Gold AI
+# 🏛️ FER3ON-V100 — Institutional Personal Gold AI
 
 > *Phase-1 Professional Stabilization · Portfolio Risk Authority · Truth Layer*
 
-**FER3ON-AI-V3.5+++** — المرحلة الأولى من التطوير المهني:
-نظام تداول شخصي ذكي كامل لـ **XAUUSD**، مبني على V3+++ مع التركيز على:
+**FER3ON-V100** — نسخة مستقلة لتداول **XAUUSD**، مبنية على بنية FER3ON
+مع التركيز على:
 
 > **رفع كفاءة FER3ON · زيادة الفرص المنفذة · الحفاظ على الانضباط المؤسسي**
 
@@ -11,26 +11,25 @@
 * Single Decision Authority
 * Portfolio Brain
 * Unified Decision Layer
-* No engine deletion
 
 ---
 
-## 🎯 الجديد في V3.5
+## 🎯 بنية FER3ON-V100
 
 ### 1. Portfolio Risk Authority — Authority جديد يدير المخاطر فقط
 
 > في الإصدارات السابقة Authority كان يقوم بدورين (Direction + Risk).
 > هذا تسبب في اختناق الفرص ورفض صفقات دون سبب للمخاطرة.
-> في V3.5 تم تحويل Authority إلى Portfolio Risk Authority.
+> يعتمد FER3ON-V100 على Portfolio Risk Authority لإدارة المخاطر.
 
-| Authority في V3+++ | Portfolio Risk Authority في V3.5 |
+| Authority التقليدي | Portfolio Risk Authority في FER3ON-V100 |
 |---|---|
 | يحدد الاتجاه | لا يحدد الاتجاه |
 | يرفض لرفض cross-strategy conflict | يقبل التنوع بين الاستراتيجيات |
 | وظيفتان في نفس الوقت | وظيفة واحدة: إدارة المخاطر |
 | سبب اختناق | سبب سيولة قرارات |
 
-**خريطة V3.5:**
+**خريطة FER3ON-V100:**
 ```
 Strategies
     ↓
@@ -48,25 +47,16 @@ Execution
 > `core/settings.py` هو المصدر الرسمي الوحيد للمخاطرة.
 > أي قيمة في README / config / legacy تُتجاهل إذا تعارضت.
 
-**أين يُقرأ MAX_DAILY_RISK في V3.5؟**
+**أين يُقرأ MAX_DAILY_RISK؟**
 فقط من `core/settings.py`. لا من `config/risk_config.py`. لا من README.
 
-### 3. MICRO Soft Stabilization (+10% تشدد)
-
-| البند | V3+++ | V3.5 |
-|---|---:|---:|
-| Confidence threshold (min 30) | 30 | **35** |
-| Confidence threshold (min 35) | 35 | **40** |
-| Score threshold (min 55) | 55 | **60** |
-| Score threshold (min 60) | 60 | **65** |
-
-### 4. Candle Confirmation Upgrade
+### 3. Candle Confirmation Upgrade
 
 لا نعتمد REJECTION / INSIDE BAR / MOMENTUM BREAKOUT
 على شمعة واحدة فقط. يجب شمعتان متتاليتان بنفس الاتجاه
 أو شمعة تأكيد إضافية.
 
-### 5. SMC Diagnostic Layer
+### 4. SMC Diagnostic Layer
 
 `core/smc_debug_report.py` — يكشف أي جزء من SMC هو الذي يفشل:
 - Liquidity Sweep Detection Rate
@@ -79,18 +69,18 @@ Execution
 
 > لم يُعدّل منطق SMC الأساسي — فقط نعرف أين الفشل.
 
-### 6. ML Runtime Downgrade
+### 5. ML Runtime Downgrade
 
 طالما ML != REAL:
 
-| خاصية | V3.5 |
+| خاصية | FER3ON-V100 |
 |---|---:|
 | ML_AUTHORITY_WEIGHT | **0.00** (لا veto) |
 | ML_ADVISOR_WEIGHT | 0.15 |
 | BLOCK / REJECT / OVERRIDE | ❌ ممنوع |
 | BOOST / PENALTY | ±5 points max |
 
-### 7. Truth Layer
+### 6. Truth Layer
 
 `analytics/truth_layer.py` — المصدر الوحيد للحقيقة:
 - Trade History
@@ -99,15 +89,9 @@ Execution
 - Session Breakdown
 - Regime Breakdown
 
-### 8. Open Position Limits
+### 7. Open Position Limits
 
-```python
-MAX_OPEN_TRADES = 4
-SCALP  = 1
-MICRO  = 1
-SMC    = 1
-SWING or DAILY = 1
-```
+Position limits are configured for the active SMC and DAILY strategies.
 
 ---
 
@@ -141,13 +125,13 @@ Evidence Engines  →  Composite Score  →  Unified Decision (4 outcomes)  → 
 
 | كان يرفع | في AI V1 |
 |---|---|
-| `❌ QUALITY TOO LOW for risk mapping → continue` | `add_legacy_rejection("QUALITY_RISK_MAP_FAIL")` + use MICRO risk |
+| `❌ QUALITY TOO LOW for risk mapping → continue` | `add_legacy_rejection("QUALITY_RISK_MAP_FAIL")` + use reduced-size risk |
 | `❌ ML REJECTED → continue` | `add_legacy_rejection("ML_REJECTED")` (-10) |
 | `❌ FINAL BRAIN REJECTED → continue` | `add_legacy_rejection("FINAL_BRAIN_REJECT")` (-12) |
 | `⏸ FINAL BRAIN PREFERS WAIT → continue` | `add_legacy_rejection("FINAL_BRAIN_WAIT")` (-8) |
 | `⏸ V7 MICRO_TRIGGER: Waiting → continue` | `add_legacy_rejection("V7_MICRO_TIMING_WAIT")` (-3) |
 | `❌ EXECUTION OPTIMIZER V2 BLOCKED → continue` | `add_legacy_rejection("OPTIMIZER_BLOCKED")` + tighter exec params |
-| `🛡️ SURVIVAL_HOLD → continue` | `add_legacy_rejection("SURVIVAL_HOLD")` (-10) → unified يقرر MICRO أم BLOCK |
+| `🛡️ SURVIVAL_HOLD → continue` | `add_legacy_rejection("SURVIVAL_HOLD")` (-10) → unified يقرر حجمًا مخفضًا أو BLOCK |
 
 ### 📏 عتبات AI V1 (مخفّضة قليلاً + مرنة)
 
@@ -179,7 +163,7 @@ MAX_LOT                      = 0.30
 ✅ Master Brain V3 · Final Brain (evidence) · Conflict Resolver
 ✅ ML Engine: GBM + Neural Network + RL · Meta-AI Orchestrator
 ✅ Self-Optimizer · Adaptive Weighting · Trade DNA · Context Memory
-✅ Survival Intelligence (→ MICRO path) · Anti-Revenge Recovery+
+✅ Survival Intelligence (→ reduced-size execution path) · Anti-Revenge Recovery+
 ✅ Professional Candle Engine · Outcome Learning · Replay Memory
 ✅ News Filter · Crisis Intelligence · Account Protection · Daily Macro Engine
 
@@ -213,6 +197,9 @@ FER3ON-AI-V1/
 - `core/settings.py` الآن يدعم `MULTI_TP_STRATEGY_ENABLED` لتفعيل أو تعطيل الـ partial TP بشكل مستقل لكل استراتيجية.
 - `execution/multi_tp.py` يحترم هذا الضبط في `get_tp_ladder()` و `compute_tp_prices()`.
 - `core/adaptive_sl_tp_engine.py` يعيد الآن `tp_tiers` في نتائج adaptive SL/TP، لتوفير أسعار وأحجام TP المتدرجة لأي استراتيجية.
+- مسار SMC الحيّ يمرر سعر التنفيذ واتجاه الصفقة إلى المحرك؛ الوقف يرتكز على أقرب pivot مؤكد صالح مع buffer من ATR، والهدف يستخدم أقرب مستوى هيكلي يحقق RR بين 1.5 و3.2 ضمن سقف TP. عند غياب مستوى مناسب يستخدم الهدف إسقاط RR، بينما يمنع التنفيذ إذا تعارض حد الوسيط الأدنى مع سقف الوقف. درجات الإغلاق الجزئي تُحصر داخل سعر TP النهائي وتستعيد هذا الحد من الصفقة المفتوحة بعد إعادة التشغيل.
+- يمكن اختيار طريقة SL/TP عبر `SLTP_MODE` في البيئة أو `core/settings.py`: `ADAPTIVE` (الافتراضي) أو `FIXED_ATR`. الوضع الثابت يستخدم معاملات ATR الحالية لكل استراتيجية، مع استمرار تطبيق سياسات الوقف النهائية وحدود الوسيط والمخاطر في كلا الوضعين. أعد تشغيل البرنامج بعد تغيير الوضع.
+- عند ضبط بداية جديدة لسجل الصفقات، يحفظ `data/history/history_sync_baseline.json` وقت البداية؛ مزامنة MT5 تتجاهل الصفقات التي فُتحت قبله حتى لا تعيد السجلات القديمة إلى بيانات المشروع. هذا لا يمسح سجل الوسيط.
 
 ---
 
@@ -256,7 +243,7 @@ python main.py         # تشغيل البوت يدويًا
 
 - في السوق **الممتاز** → FULL execution
 - في السوق **الجيد** → REDUCED execution
-- في السوق **الصعب لكن فيه edge** → MICRO execution (حجم صغير، TP قريب، 2-3 صفقات لتجميع نتيجة)
+- في السوق **الصعب لكن فيه edge** → reduced-size execution (حجم صغير، TP قريب)
 - في **الكوارث الحقيقية** → HARD_BLOCK فقط
 
 ---
@@ -278,7 +265,7 @@ python main.py         # تشغيل البوت يدويًا
 1. ❌ **لا تداول** عند daily_loss_capped, emergency_stop, market_unsafe, news_pause, broker_unavailable
 2. ❌ **لا تداول** عند AI meta orchestrator يطلب اتجاه عكسي بـ override_strength ≥ 0.85
 3. ❌ **لا تداول** عند no_signal أو spread_catastrophic أو ATR_insufficient
-4. 🛑 **demo/live** validation عند الإقلاع
+4. 🛑 **execution** validation عند الإقلاع
 5. 🛑 hard caps في `core/settings.py` غير قابلة للتجاوز برمجياً
 
 ---

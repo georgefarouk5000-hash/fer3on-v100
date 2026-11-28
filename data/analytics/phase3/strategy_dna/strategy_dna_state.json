@@ -1,41 +1,19 @@
 {
   "version": "phase3.0",
   "per_strategy": {
-    "TEST_STRAT": {
-      "strategy": "TEST_STRAT",
-      "total_trades": 1,
-      "wins": 1,
-      "losses": 0,
-      "win_rate": 1.0,
-      "avg_profit": 10.0,
-      "avg_loss": 0.0,
-      "expectancy": 10.0,
-      "recent_results": [
-        {
-          "win": true,
-          "profit": 10.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        }
-      ],
-      "recent_win_rate": 1.0,
-      "best_session": "LONDON",
-      "best_regime": "TRENDING",
-      "dna_score": 50.0
-    },
-    "WEAK_STRAT": {
-      "strategy": "WEAK_STRAT",
+    "SMC": {
+      "strategy": "SMC",
       "total_trades": 1,
       "wins": 0,
       "losses": 1,
       "win_rate": 0.0,
       "avg_profit": 0.0,
-      "avg_loss": 10.0,
-      "expectancy": -10.0,
+      "avg_loss": 0.0,
+      "expectancy": -1.0,
       "recent_results": [
         {
           "win": false,
-          "profit": -10.0,
+          "profit": 0.0,
           "session": "ASIA",
           "regime": "RANGING"
         }
@@ -45,498 +23,168 @@
       "best_regime": "RANGING",
       "dna_score": 50.0
     },
-    "SMC": {
-      "strategy": "SMC",
-      "total_trades": 79,
-      "wins": 57,
-      "losses": 22,
-      "win_rate": 0.7215189873417721,
-      "avg_profit": 15.0,
-      "avg_loss": 0.6818181818181817,
-      "expectancy": 10.6329,
+    "UNKNOWN": {
+      "strategy": "UNKNOWN",
+      "total_trades": 24,
+      "wins": 14,
+      "losses": 10,
+      "win_rate": 0.5833333333333334,
+      "avg_profit": 54.31142857142857,
+      "avg_loss": 32.771,
+      "expectancy": 18.0271,
       "recent_results": [
         {
           "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": false,
-          "profit": 0.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": false,
-          "profit": -15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": false,
-          "profit": 0.0,
-          "session": "NEWYORK",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": false,
-          "profit": 0.0,
+          "profit": 30.44,
           "session": "ASIA",
           "regime": "TRENDING"
         },
         {
           "win": false,
-          "profit": 0.0,
-          "session": "ASIA",
+          "profit": -22.83,
+          "session": "NEWYORK",
           "regime": "TRENDING"
         },
         {
-          "win": false,
-          "profit": 0.0,
-          "session": "ASIA",
-          "regime": "TRENDING"
-        },
-        {
-          "win": false,
-          "profit": 0.0,
-          "session": "ASIA",
-          "regime": "TRENDING"
-        },
-        {
-          "win": false,
-          "profit": 0.0,
-          "session": "ASIA",
-          "regime": "TRENDING"
-        },
-        {
-          "win": false,
-          "profit": 0.0,
+          "win": true,
+          "profit": 10.46,
           "session": "ASIA",
           "regime": "TRENDING"
         },
         {
           "win": true,
-          "profit": 15.0,
+          "profit": 63.08,
+          "session": "NEWYORK",
+          "regime": "RANGING"
+        },
+        {
+          "win": false,
+          "profit": -19.48,
+          "session": "OFF_HOURS",
+          "regime": "RANGING"
+        },
+        {
+          "win": false,
+          "profit": -19.89,
+          "session": "ASIA",
+          "regime": "RANGING"
+        },
+        {
+          "win": false,
+          "profit": -11.38,
+          "session": "ASIA",
+          "regime": "RANGING"
+        },
+        {
+          "win": false,
+          "profit": -8.9,
           "session": "LONDON",
           "regime": "TRENDING"
         },
         {
           "win": true,
-          "profit": 15.0,
+          "profit": 28.43,
+          "session": "LONDON",
+          "regime": "RANGING"
+        },
+        {
+          "win": true,
+          "profit": 15.7,
+          "session": "LONDON",
+          "regime": "RANGING"
+        },
+        {
+          "win": true,
+          "profit": 40.08,
           "session": "LONDON",
           "regime": "TRENDING"
         },
         {
           "win": false,
-          "profit": 0.0,
+          "profit": -28.89,
+          "session": "NEWYORK",
+          "regime": "RANGING"
+        },
+        {
+          "win": true,
+          "profit": 67.06,
+          "session": "OFF_HOURS",
+          "regime": "TRENDING"
+        },
+        {
+          "win": false,
+          "profit": -25.56,
+          "session": "ASIA",
+          "regime": "TRENDING"
+        },
+        {
+          "win": true,
+          "profit": 67.35,
+          "session": "OFF_HOURS",
+          "regime": "TRENDING"
+        },
+        {
+          "win": true,
+          "profit": 78.65,
+          "session": "ASIA",
+          "regime": "RANGING"
+        },
+        {
+          "win": true,
+          "profit": 12.94,
+          "session": "LONDON",
+          "regime": "RANGING"
+        },
+        {
+          "win": true,
+          "profit": 19.5,
+          "session": "NEWYORK",
+          "regime": "RANGING"
+        },
+        {
+          "win": false,
+          "profit": -23.65,
+          "session": "NEWYORK",
+          "regime": "RANGING"
+        },
+        {
+          "win": false,
+          "profit": -89.65,
+          "session": "ASIA",
+          "regime": "TRENDING"
+        },
+        {
+          "win": true,
+          "profit": 161.8,
+          "session": "ASIA",
+          "regime": "TRENDING"
+        },
+        {
+          "win": true,
+          "profit": 65.45,
+          "session": "ASIA",
+          "regime": "TRENDING"
+        },
+        {
+          "win": true,
+          "profit": 99.42,
           "session": "NEWYORK",
           "regime": "TRENDING"
         },
         {
           "win": false,
-          "profit": 0.0,
-          "session": "NEWYORK",
-          "regime": "TRENDING"
-        },
-        {
-          "win": false,
-          "profit": 0.0,
-          "session": "NEWYORK",
-          "regime": "TRENDING"
-        },
-        {
-          "win": false,
-          "profit": 0.0,
-          "session": "NEWYORK",
-          "regime": "TRENDING"
-        },
-        {
-          "win": false,
-          "profit": 0.0,
-          "session": "NEWYORK",
-          "regime": "TRENDING"
-        },
-        {
-          "win": false,
-          "profit": 0.0,
-          "session": "NEWYORK",
-          "regime": "TRENDING"
-        },
-        {
-          "win": false,
-          "profit": 0.0,
-          "session": "NEWYORK",
-          "regime": "TRENDING"
-        },
-        {
-          "win": false,
-          "profit": 0.0,
-          "session": "NEWYORK",
-          "regime": "TRENDING"
-        },
-        {
-          "win": false,
-          "profit": 0.0,
-          "session": "NEWYORK",
-          "regime": "TRENDING"
-        },
-        {
-          "win": false,
-          "profit": 0.0,
-          "session": "NEWYORK",
-          "regime": "TRENDING"
-        },
-        {
-          "win": false,
-          "profit": 0.0,
-          "session": "NEWYORK",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": false,
-          "profit": 0.0,
-          "session": "NEWYORK",
-          "regime": "TRENDING"
-        },
-        {
-          "win": false,
-          "profit": 0.0,
-          "session": "NEWYORK",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
-          "regime": "TRENDING"
-        },
-        {
-          "win": true,
-          "profit": 15.0,
-          "session": "LONDON",
+          "profit": -77.48,
+          "session": "ASIA",
           "regime": "TRENDING"
         }
       ],
-      "recent_win_rate": 0.7215189873417721,
+      "recent_win_rate": 0.5833333333333334,
       "best_session": "LONDON",
       "best_regime": "TRENDING",
-      "dna_score": 81.19
+      "dna_score": 67.4
     }
   },
   "last_ranked_at": 0,
-  "total_updates": 79,
-  "last_updated": 1788812971.472899
+  "total_updates": 25,
+  "last_updated": 1795656939.3307917
 }

@@ -17,6 +17,11 @@ This runbook standardizes startup, health checks, reporting, and recovery steps 
 - Confirm no unresolved safety gate blocks or hard-risk constraints.
 - Run the regression suite after any major change.
 
+## Weekly Market-Close Block
+- The existing loss-pause decision blocks new trades from Friday 22:00 Cairo time through Sunday.
+- Position-management orders, including bot-initiated partial closes, are also paused during this window.
+- Existing broker-side stop-loss and take-profit orders are not canceled and may still close positions.
+
 ## Recovery
 - If the watchdog reports degraded status, inspect logs and recent exceptions.
 - Reduce or suspend trading when signal quality or readiness drops below policy thresholds.

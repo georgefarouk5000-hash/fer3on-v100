@@ -17,10 +17,8 @@ DEFAULT_STATE = {
     "total_analyzed": 0,
     "last_run": None,
     "weights": {
-        "SCALP_threshold": 60,
         "SMC_threshold": 60,
         "DAILY_threshold": 58,
-        "SWING_threshold": 58,
         "quality_soft_floor": 58,
         "quality_confidence_bypass": 80,
         "min_rr": 1.5,

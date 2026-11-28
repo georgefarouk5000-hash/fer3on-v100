@@ -160,8 +160,7 @@ def _classify_health(
 def evaluate_strategy_health(strategy: str, trades: Optional[List[TradeRecord]] = None) -> StrategyHealth:
     """
     الدالة الرئيسية المُستهلكة من core/trade_executor.py (نقطة الالتقاء
-    الفعلية لكل الاستراتيجيات الأربع في الإنتاج — انظر التوثيق في
-    core/trade_executor.py حول الفرق بين مسار SMC ومسار strategy_runners).
+    الفعلية لمسارات فتح الصفقات — انظر التوثيق في core/trade_executor.py.
     تُرجع risk_multiplier فعليًا قابلاً للاستخدام مباشرة — مطابق تمامًا لنمط
     mtf_lot_multiplier (V3.6): لا يصفّر أبدًا (QUANT_MIN_RISK_MULTIPLIER
     كحد أدنى مطلق)، فقط يُحجّم.
@@ -175,7 +174,7 @@ def evaluate_strategy_health(strategy: str, trades: Optional[List[TradeRecord]] 
 
     Parameters
     ----------
-    strategy : "MICRO" | "SCALP" | "SMC" | "DAILY" | ...
+    strategy : active strategy name
     trades   : قائمة صفقات اختيارية (لو غير مُمررة، تُحمَّل من Truth Layer)
     """
     strat = str(strategy or "").upper()
@@ -249,7 +248,7 @@ def evaluate_all_strategies_health(
     strategies: Optional[List[str]] = None,
 ) -> Dict[str, StrategyHealth]:
     """يُرجع StrategyHealth لكل استراتيجية — يُستخدم من dashboard/تقارير دورية."""
-    strategies = strategies or ["MICRO", "SCALP", "SMC", "DAILY"]
+    strategies = strategies or ["SMC", "DAILY"]
     all_trades = load_all_trades()
     out: Dict[str, StrategyHealth] = {}
     for strat in strategies:

@@ -9,7 +9,8 @@
     "Liquidity Sweep",
     "London",
     "Pattern Discovery",
-    "high_atr + high_exec_grade"
+    "high_atr + high_exec_grade",
+    "high_exec_grade"
   ],
   "edges": [
     {
@@ -714,6 +715,60 @@
       "weight": 0.625,
       "metadata": {
         "sample_size": 16
+      }
+    },
+    {
+      "source": "high_exec_grade",
+      "relation": "registered_as",
+      "target": "Discovered Pattern",
+      "weight": 0.75,
+      "metadata": {
+        "sample_size": 8
+      }
+    },
+    {
+      "source": "high_exec_grade",
+      "relation": "registered_as",
+      "target": "Discovered Pattern",
+      "weight": 0.75,
+      "metadata": {
+        "sample_size": 8
+      }
+    },
+    {
+      "source": "high_exec_grade",
+      "relation": "registered_as",
+      "target": "Discovered Pattern",
+      "weight": 0.75,
+      "metadata": {
+        "sample_size": 8
+      }
+    },
+    {
+      "source": "high_exec_grade",
+      "relation": "registered_as",
+      "target": "Discovered Pattern",
+      "weight": 0.75,
+      "metadata": {
+        "sample_size": 8
+      }
+    },
+    {
+      "source": "high_exec_grade",
+      "relation": "registered_as",
+      "target": "Discovered Pattern",
+      "weight": 0.75,
+      "metadata": {
+        "sample_size": 8
+      }
+    },
+    {
+      "source": "high_exec_grade",
+      "relation": "registered_as",
+      "target": "Discovered Pattern",
+      "weight": 0.75,
+      "metadata": {
+        "sample_size": 8
       }
     }
   ]

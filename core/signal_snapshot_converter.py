@@ -42,7 +42,7 @@ def dict_to_signal_snapshot(
     
     Args:
         signal_dict: dict signal من strategy runner
-        strategy: strategy name (SMC/MICRO/SCALP/DAILY)
+        strategy: active strategy name (SMC or DAILY)
     
     Returns:
         SignalSnapshot object
@@ -144,8 +144,8 @@ def validate_signal_snapshot(snapshot: SignalSnapshot) -> tuple[bool, str]:
     if not snapshot.signal_id or not snapshot.signal_id.strip():
         return False, "signal_id is required"
     
-    if not snapshot.strategy or snapshot.strategy.upper() not in {"SMC", "MICRO", "SCALP", "DAILY", "SWING"}:
-        return False, f"strategy must be one of SMC/MICRO/SCALP/DAILY/SWING, got {snapshot.strategy}"
+    if not snapshot.strategy or snapshot.strategy.upper() not in {"SMC", "DAILY"}:
+        return False, f"strategy must be SMC or DAILY, got {snapshot.strategy}"
     
     if not snapshot.direction or snapshot.direction.upper() not in {"BUY", "SELL"}:
         return False, f"direction must be BUY or SELL, got {snapshot.direction}"

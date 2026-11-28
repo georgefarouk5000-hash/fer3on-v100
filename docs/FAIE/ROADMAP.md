@@ -1,8 +1,8 @@
 # FAIE — Roadmap (adapted to actual current state)
 
 The original 10-step rollout plan assumed starting from an unstabilized codebase. This
-codebase is already at "V3.5+++ Phase-1 Professional Stabilization" per `README.md`, so the
-roadmap below re-maps the same 10 steps onto where this project actually is.
+roadmap documents the earlier V3.5+++ stabilization stage and maps the same 10 steps onto
+the architecture that preceded the FER3ON-V100 package.
 
 | # | Original step | Status here |
 |---|---|---|

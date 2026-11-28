@@ -11,6 +11,7 @@ import warnings
 import numpy as np
 
 from core.settings import ML_FEATURE_COUNT
+from brain.trade_dna import ML_FEATURE_SCHEMA_VERSION
 warnings.filterwarnings("ignore")
 
 MODEL_FILE  = "data/models/xgb_model.pkl"
@@ -163,6 +164,17 @@ class GBMPredictor:
             scaler_blob, scaler_path = _load_with_legacy_alias(SCALER_FILE, LEGACY_SCALER_FILE, "GBM scaler")
 
             if model_blob is not None and scaler_blob is not None:
+                if not (
+                    isinstance(model_blob, dict)
+                    and isinstance(scaler_blob, dict)
+                    and model_blob.get("feature_schema_version") == ML_FEATURE_SCHEMA_VERSION
+                    and scaler_blob.get("feature_schema_version") == ML_FEATURE_SCHEMA_VERSION
+                ):
+                    print(
+                        "[ML FAILURE] GBM artifact feature schema is stale or missing; "
+                        "advisory fallback until retrained"
+                    )
+                    return
 
                 self.model = model_blob.get("model") if isinstance(model_blob, dict) else model_blob
                 self.scaler = scaler_blob.get("scaler") if isinstance(scaler_blob, dict) else scaler_blob
@@ -236,13 +248,29 @@ class GBMPredictor:
         try:
             os.makedirs("data/models", exist_ok=True)
             if joblib is not None:
-                joblib.dump({"model": self.model, "feature_count": self.feature_count}, MODEL_FILE)
-                joblib.dump({"scaler": self.scaler, "feature_count": self.feature_count}, SCALER_FILE)
+                joblib.dump({
+                    "model": self.model,
+                    "feature_count": self.feature_count,
+                    "feature_schema_version": ML_FEATURE_SCHEMA_VERSION,
+                }, MODEL_FILE)
+                joblib.dump({
+                    "scaler": self.scaler,
+                    "feature_count": self.feature_count,
+                    "feature_schema_version": ML_FEATURE_SCHEMA_VERSION,
+                }, SCALER_FILE)
             else:
                 with open(MODEL_FILE, "wb") as handle:
-                    pickle.dump({"model": self.model, "feature_count": self.feature_count}, handle)
+                    pickle.dump({
+                        "model": self.model,
+                        "feature_count": self.feature_count,
+                        "feature_schema_version": ML_FEATURE_SCHEMA_VERSION,
+                    }, handle)
                 with open(SCALER_FILE, "wb") as handle:
-                    pickle.dump({"scaler": self.scaler, "feature_count": self.feature_count}, handle)
+                    pickle.dump({
+                        "scaler": self.scaler,
+                        "feature_count": self.feature_count,
+                        "feature_schema_version": ML_FEATURE_SCHEMA_VERSION,
+                    }, handle)
         except Exception as e:
             print(f"⚠️  GBM save error: {e}")
 

@@ -8,6 +8,7 @@ import numpy as np
 import warnings
 
 from core.settings import ML_FEATURE_COUNT
+from brain.trade_dna import ML_FEATURE_SCHEMA_VERSION
 warnings.filterwarnings("ignore")
 
 NN_MODEL_FILE = "data/models/nn_model.pkl"
@@ -65,6 +66,12 @@ class NeuralPredictor:
                 import pickle
                 with open(NN_MODEL_FILE, "rb") as f:
                     saved = pickle.load(f)
+                if not isinstance(saved, dict) or saved.get("feature_schema_version") != ML_FEATURE_SCHEMA_VERSION:
+                    print(
+                        "[ML FAILURE] NN artifact feature schema is stale or missing; "
+                        "advisory fallback until retrained"
+                    )
+                    return
                 self.model = saved.get("model")
                 self.scaler = saved.get("scaler")
                 self.cv_score = float(saved.get("cv_score", 0.0) or 0.0)
@@ -135,6 +142,7 @@ class NeuralPredictor:
                         "cv_score": self.cv_score,
                         "n_samples": self.n_samples,
                         "feature_count": self.feature_count,
+                        "feature_schema_version": ML_FEATURE_SCHEMA_VERSION,
                     },
                     f,
                 )

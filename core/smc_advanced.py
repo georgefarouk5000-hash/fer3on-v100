@@ -44,7 +44,8 @@ def detect_real_fvg(rates, lookback=40, min_gap_factor=0.18):
 
     best = {"type": "NONE", "zone": None, "score": 0, "filled": False}
     start = max(0, len(rates) - lookback - 3)
-    end = len(rates) - 2
+    # Keep the latest candle available only for a retest of an older gap.
+    end = len(rates) - 3
 
     for i in range(start, end):
         c0, c1, c2 = rates[i], rates[i + 1], rates[i + 2]
@@ -99,7 +100,7 @@ def detect_mitigation_block(rates, lookback=50):
     median_rng = _median_range(rates)
     best = {"type": "NONE", "zone": None, "score": 0}
 
-    for i in range(max(2, len(rates) - lookback), len(rates) - 3):
+    for i in range(max(2, len(rates) - lookback), len(rates) - 4):
         pivot = rates[i]
         impulse = rates[i + 1:i + 4]
         impulse_ok_buy = _is_bearish(pivot) and all(_is_bullish(c) for c in impulse)

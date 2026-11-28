@@ -33,8 +33,8 @@ def manage_open_positions(
         if not available:
             return result
 
-        from core.trailing_stop import update_scalp_trailing
-        update_scalp_trailing(symbol, atr)
+        from core.trailing_stop import update_position_trailing
+        update_position_trailing(symbol, atr)
         result["trailing_ran"] = True
     except Exception as exc:
         result["ok"] = False
