@@ -5,6 +5,7 @@
 import os
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -80,26 +81,34 @@ class TestHardRiskCap(unittest.TestCase):
         hard_risk_cap._emergency_stop = False
         hard_risk_cap._last_reset_day = None
 
-        r = hard_risk_cap.check_hard_risk_cap(
-            account_balance=10000.0,
-            requested_risk_percent=0.3,
-            daily_loss_amount=1001.0,
-        )
+        with patch(
+            "core.daily_loss_guard.get_daily_loss_status",
+            return_value={"daily_loss": 2501.0, "daily_loss_limit_usd": 2500.0},
+        ):
+            r = hard_risk_cap.check_hard_risk_cap(
+                account_balance=10000.0,
+                requested_risk_percent=0.3,
+                daily_loss_amount=1001.0,
+            )
         self.assertEqual(r["hard_risk_status"], "EMERGENCY_STOP")
         self.assertFalse(r["allowed"])
 
-    def test_daily_loss_limit_is_fixed_dollars(self):
+    def test_daily_loss_limit_is_25_percent_of_day_start_balance(self):
         from risk import hard_risk_cap
 
         hard_risk_cap._daily_loss_amount = 0.0
         hard_risk_cap._emergency_stop = False
         hard_risk_cap._last_reset_day = None
-        result = hard_risk_cap.check_hard_risk_cap(
-            account_balance=5000.0,
-            requested_risk_percent=0.3,
-            daily_loss_amount=100.01,
-        )
-        self.assertEqual(result["daily_loss_limit"], 100.0)
+        with patch(
+            "core.daily_loss_guard.get_daily_loss_status",
+            return_value={"daily_loss": 1250.01, "daily_loss_limit_usd": 1250.0},
+        ):
+            result = hard_risk_cap.check_hard_risk_cap(
+                account_balance=5000.0,
+                requested_risk_percent=0.3,
+                daily_loss_amount=100.01,
+            )
+        self.assertEqual(result["daily_loss_limit"], 1250.0)
         self.assertFalse(result["allowed"])
 
 

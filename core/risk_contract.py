@@ -41,6 +41,9 @@ class RiskContract:
         self.min_effective_risk_pct = _s.MIN_EFFECTIVE_RISK_PERCENT
         self.max_risk_per_day_pct = _s.MAX_RISK_PER_DAY_PERCENT
         self.max_daily_loss_usd = _s.MAX_DAILY_LOSS_USD
+        self.max_daily_loss_pct = _s.MAX_DAILY_LOSS_PERCENT
+        self.max_trade_risk_pct = _s.MAX_TRADE_RISK_PERCENT
+        self.max_total_open_risk_pct = _s.MAX_TOTAL_OPEN_RISK_PERCENT
         
         # =========== Stop Loss Limits (Critical) ===========
         self.max_sl_distance_dollars = _s.MAX_SL_DISTANCE_DOLLARS
@@ -76,9 +79,6 @@ class RiskContract:
         
         # =========== Quality Gates ===========
         self.quality_score_trust_enabled = _s.QUALITY_SCORE_TRUST_ENABLED
-        self.london_volatile_block_enabled = _s.LONDON_VOLATILE_BLOCK_ENABLED
-        self.london_volatile_start = _s.LONDON_VOLATILE_START
-        self.london_volatile_end = _s.LONDON_VOLATILE_END
         
         # =========== Broker/Order Configuration ===========
         self.broker_stop_level_fallback = _s.BROKER_STOP_LEVEL_FALLBACK
@@ -108,9 +108,12 @@ class RiskContract:
         
         return True, "Contract valid"
     
-    def get_daily_loss_limit(self, strategy: str) -> float:
-        """Return daily loss limit for strategy, with fallback."""
-        return self.daily_loss_limits.get(strategy.upper(), 50.0)
+    def get_daily_loss_limit(self, strategy: str, balance: Optional[float] = None) -> float:
+        """Return the live balance-based daily limit when a balance is supplied."""
+        if balance is not None:
+            from core.risk_limits import daily_loss_limit_usd
+            return daily_loss_limit_usd(balance)
+        return self.daily_loss_limits.get(strategy.upper(), self.max_daily_loss_usd)
     
     def get_weekly_loss_limit(self, strategy: str) -> float:
         """Return weekly loss limit for strategy, with fallback."""

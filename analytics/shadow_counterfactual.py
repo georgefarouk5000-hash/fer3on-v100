@@ -366,16 +366,34 @@ def summary(*, log_path: Optional[str] = None) -> Dict[str, Any]:
         out["virtual_total"] = sum(
             rec.get("record_type") == "VIRTUAL_SHADOW" for rec in records
         )
+        virtual_records = [
+            rec for rec in records
+            if rec.get("record_type") == "VIRTUAL_SHADOW"
+        ]
         for rec in resolved_records:
             oc = rec.get("outcome")
             if oc == "PENDING":
                 out["pending"] += 1
             elif oc in out:
                 out[oc] += 1
+        for rec in virtual_records:
+            oc = rec.get("outcome")
+            if oc == "PENDING":
+                out["pending"] += 1
+            elif oc in out:
+                out[oc] += 1
 
-        decided = out["WIN"] + out["LOSS"] + out["LOSS_INTRABAR_AMBIGUOUS"]
-        if decided > 0:
-            out["win_rate_rejected"] = round(out["WIN"] / decided, 4)
+        rejected_wins = sum(
+            rec.get("outcome") == "WIN" for rec in resolved_records
+        )
+        rejected_decided = sum(
+            rec.get("outcome") in {"WIN", "LOSS", "LOSS_INTRABAR_AMBIGUOUS"}
+            for rec in resolved_records
+        )
+        if rejected_decided > 0:
+            out["win_rate_rejected"] = round(
+                rejected_wins / rejected_decided, 4
+            )
         resolved_count = len(resolved_records) - out["pending"]
         out["ready"] = resolved_count >= out["min_samples"]
         out["by_rejection_reason"] = _group_shadow_outcomes(

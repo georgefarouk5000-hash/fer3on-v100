@@ -10,9 +10,9 @@ from core.settings import (
     V7_HARD_RISK_CAP_ENABLED,
     HARD_RISK_MAX_PER_TRADE,
     HARD_RISK_MAX_PER_TRADE_CEILING,
-    MAX_DAILY_LOSS_USD,
     SYMBOL,
 )
+from core.risk_limits import daily_loss_limit_usd
 
 # Module state (reset daily via check function)
 _daily_loss_amount: float = 0.0
@@ -39,8 +39,7 @@ def _reset_daily_if_needed(account_balance: float) -> None:
 
 def cap_risk_percent(requested_risk: float) -> float:
     """
-    Cap per-trade risk to configured maximum.
-    Default max 0.5%, ceiling 1.0%.
+    Cap the nominal sizing input; actual stop risk is capped separately at 10%.
     """
     if not V7_PLUS_ENABLED or not V7_HARD_RISK_CAP_ENABLED:
         return float(requested_risk or 0)
@@ -122,22 +121,23 @@ def check_hard_risk_cap(
     balance = float(account_balance or 0)
     _reset_daily_if_needed(balance)
 
-    daily_limit = float(MAX_DAILY_LOSS_USD)
-    if daily_loss_amount is None:
-        try:
-            from core.daily_loss_guard import get_daily_loss_status
-            daily_loss_amount = get_daily_loss_status(symbol=SYMBOL)["daily_loss"]
-        except Exception as exc:
-            return {
-                "enabled": True,
-                "status": "EMERGENCY_STOP",
-                "hard_risk_status": "EMERGENCY_STOP",
-                "allowed": False,
-                "capped_risk_percent": 0.0,
-                "daily_loss": 0.0,
-                "daily_loss_limit": daily_limit,
-                "reason": f"DAILY_PNL_UNAVAILABLE:{type(exc).__name__}",
-            }
+    daily_limit = daily_loss_limit_usd(balance)
+    try:
+        from core.daily_loss_guard import get_daily_loss_status
+        daily_status = get_daily_loss_status(symbol=SYMBOL)
+        daily_loss_amount = daily_status["daily_loss"]
+        daily_limit = float(daily_status["daily_loss_limit_usd"])
+    except Exception as exc:
+        return {
+            "enabled": True,
+            "status": "EMERGENCY_STOP",
+            "hard_risk_status": "EMERGENCY_STOP",
+            "allowed": False,
+            "capped_risk_percent": 0.0,
+            "daily_loss": 0.0,
+            "daily_loss_limit": daily_limit,
+            "reason": f"DAILY_PNL_UNAVAILABLE:{type(exc).__name__}",
+        }
     _daily_loss_amount = float(daily_loss_amount)
     req_risk = float(requested_risk_percent or 0)
     capped_risk = cap_risk_percent(req_risk)

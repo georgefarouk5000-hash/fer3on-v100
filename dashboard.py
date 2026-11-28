@@ -142,11 +142,8 @@ st.subheader(
 
 engine_stats = analyze_engines()
 
-if not isinstance(engine_stats, dict):
-
-    st.warning("⚠️ Engine analytics data unavailable right now")
-
-    engine_stats = {}
+if not engine_stats:
+    st.info("No closed trade data available for engine analytics.")
 
 engine_data = []
 
@@ -293,7 +290,9 @@ st.subheader(
 
 positions = mt5.positions_get()
 
-if positions:
+if positions is None:
+    st.error("Open positions unavailable: MT5 position query failed.")
+elif positions:
 
     total_open_profit = sum(
 
@@ -352,7 +351,7 @@ if positions:
 
     )
 
-else:
+elif positions is not None:
 
     st.info(
         "No Open Positions"

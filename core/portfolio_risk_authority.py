@@ -39,14 +39,14 @@ from typing import Any, Dict, List, Optional, Tuple
 import threading
 
 from core.settings import (
-    MAX_RISK_TOTAL,
     MAX_LOT,
     BASE_RISK_DAILY,
     BASE_RISK_SMC,
+    BASE_RISK_IMPULSE_RETEST,
     BASE_RISK_TSM,
+    BASE_RISK_FER3ON_PLUS4,
     HARD_RISK_MAX_PER_TRADE,
     HARD_RISK_MAX_PER_TRADE_CEILING,
-    MAX_DAILY_LOSS_USD,
     RISK_PER_TRADE_PERCENT,
     BASE_ACCOUNT_BALANCE,
     PORTFOLIO_RISK_AUTHORITY_ACTIVE,
@@ -56,6 +56,7 @@ from core.settings import (
     MAX_OPEN_PER_STRATEGY,
     PER_STRATEGY_MAX_OPEN_LIMITS,
     MAX_OPEN_PER_SYMBOL_DIRECTION,
+    MAX_TOTAL_OPEN_RISK_PERCENT,
     # === V3.5 Fairness: read UNIFIED_DEFAULTS from settings only ===
     ML_AUTHORITY_WEIGHT,
     ML_ADVISOR_WEIGHT,
@@ -63,6 +64,7 @@ from core.settings import (
     ML_PENALTY_MAX_PTS,
 )
 from core.daily_loss_guard import get_daily_loss_status
+from core.risk_limits import daily_loss_limit_usd
 
 
 # =============================================================================
@@ -180,7 +182,9 @@ def determine_base_risk_percent(strategy: str) -> float:
     return {
         "DAILY": BASE_RISK_DAILY,
         "SMC":   BASE_RISK_SMC,
-        "TSM":   BASE_RISK_TSM,
+        "IMPULSE_RETEST": BASE_RISK_IMPULSE_RETEST,
+        "TSM": BASE_RISK_TSM,
+        "FER3ON_PLUS4": BASE_RISK_FER3ON_PLUS4,
     }.get(s, RISK_PER_TRADE_PERCENT)
 
 
@@ -215,6 +219,8 @@ def _daily_reset_if_needed() -> None:
         _STATE.daily_loss_amount = 0.0
         _STATE.daily_pnl = 0.0
         _STATE.drawdown_peak_pnl = 0.0
+        if _STATE.current_equity > 0:
+            _STATE.day_start_balance = _STATE.current_equity
         _STATE.last_reset_day = _now_utc_str()
 
 
@@ -285,7 +291,9 @@ def _evaluate_risk_impl(
 
     _STATE.daily_pnl = float(daily_status["daily_pnl"])
     _STATE.daily_loss_amount = float(daily_status["daily_loss"])
-    if _STATE.daily_loss_amount >= MAX_DAILY_LOSS_USD:
+    _STATE.day_start_balance = float(daily_status["day_start_balance"])
+    daily_loss_limit_amount = float(daily_status["daily_loss_limit_usd"])
+    if _STATE.daily_loss_amount >= daily_loss_limit_amount:
         _STATE.emergency_stop = True
         _STATE.emergency_reason = "DAILY_LOSS_LIMIT"
 
@@ -301,7 +309,6 @@ def _evaluate_risk_impl(
         return decision
 
     # -------- Daily loss limit -----------------------------------------------
-    daily_loss_limit_amount = MAX_DAILY_LOSS_USD
     if _STATE.daily_loss_amount >= daily_loss_limit_amount:
         decision.rejection_reason = "DAILY_LOSS_LIMIT_HIT"
         decision.notes.append(
@@ -381,12 +388,13 @@ def _evaluate_risk_impl(
 
     # -------- Total exposure cap --------------------------------------------
     current_exp = compute_current_exposure()
-    if current_exp + base_risk > MAX_RISK_TOTAL:
-        headroom = max(0.0, MAX_RISK_TOTAL - current_exp)
+    if current_exp + base_risk > MAX_TOTAL_OPEN_RISK_PERCENT:
+        headroom = max(0.0, MAX_TOTAL_OPEN_RISK_PERCENT - current_exp)
         if headroom <= 0:
             decision.rejection_reason = "EXPOSURE_LIMIT_HIT"
             decision.notes.append(
-                f"exp_used={current_exp:.3f}+req={base_risk:.3f}>max={MAX_RISK_TOTAL:.3f}"
+                f"exp_used={current_exp:.3f}+req={base_risk:.3f}>"
+                f"max={MAX_TOTAL_OPEN_RISK_PERCENT:.3f}"
             )
             decision.portfolio_snapshot = _snapshot()
             return decision
@@ -516,7 +524,9 @@ def _record_trade_close_impl(ticket: int, profit: float) -> None:
     _STATE.history.append(closed_payload)
 
     # Trigger daily emergency if limit reached
-    daily_loss_limit_amount = MAX_DAILY_LOSS_USD
+    daily_loss_limit_amount = daily_loss_limit_usd(
+        _STATE.day_start_balance or _STATE.current_equity
+    )
     if _STATE.daily_loss_amount >= daily_loss_limit_amount and not _STATE.emergency_stop:
         _STATE.emergency_stop = True
         _STATE.emergency_reason = "DAILY_LOSS_LIMIT"
@@ -658,7 +668,10 @@ def _snapshot() -> Dict[str, Any]:
         "max_open": MAX_OPEN_TRADES,
         "max_open_per_strategy": dict(PER_STRATEGY_MAX_OPEN_LIMITS),
         "max_open_per_symbol_direction": MAX_OPEN_PER_SYMBOL_DIRECTION,
-        "max_daily_loss_amount": MAX_DAILY_LOSS_USD,
+        "max_daily_loss_amount": daily_loss_limit_usd(
+            _STATE.day_start_balance or _STATE.current_equity
+        ),
+        "max_total_open_risk_percent": MAX_TOTAL_OPEN_RISK_PERCENT,
         "v3_5_phase": "phase_1_stabilization",
     }
 

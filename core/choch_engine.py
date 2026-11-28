@@ -112,7 +112,7 @@ def detect_choch(rates, lookback=30):
 # الكسر الحقيقي المؤسسي
 # =========================================
 
-def detect_real_bos(rates, lookback=20):
+def detect_real_bos(rates, lookback=20, verbose=True):
     """
     يكتشف BOS حقيقي:
       - BOS_UP:   كسر أعلى قمة هيكلية سابقة بإغلاق
@@ -144,11 +144,13 @@ def detect_real_bos(rates, lookback=20):
     last_low   = lows[-1]
 
     if last_close > structure_high and last_high > structure_high:
-        print(f"✅ BOS UP confirmed @ {structure_high:.2f}")
+        if verbose:
+            print(f"✅ BOS UP confirmed @ {structure_high:.2f}")
         return "BOS_UP", structure_high, True
 
     if last_close < structure_low and last_low < structure_low:
-        print(f"✅ BOS DOWN confirmed @ {structure_low:.2f}")
+        if verbose:
+            print(f"✅ BOS DOWN confirmed @ {structure_low:.2f}")
         return "BOS_DOWN", structure_low, True
 
     return "NONE", 0, False

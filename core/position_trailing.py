@@ -15,11 +15,15 @@
 # =========================================
 
 from core.mt5_compat import mt5, MT5_AVAILABLE
-from core.demo_execution import demo_execution_status
+from core.trading_execution import trading_execution_status
 
 from core.settings import (
     SMC_MAGIC,
     DAILY_MAGIC,
+    IMPULSE_RETEST_MAGIC,
+    TSM_MAGIC,
+    LEGACY_BOS_MAGIC,
+    FER3ON_PLUS4_MAGIC,
     BREAK_EVEN_ENABLED,
     BREAK_EVEN_R1,
     BREAK_EVEN_BUFFER,
@@ -35,7 +39,15 @@ from core.settings import (
 from core.trade_identity import LEGACY_MAGIC_TO_STRATEGY, strategy_from_magic
 
 
-_ALL_MANAGED_MAGICS = {SMC_MAGIC, DAILY_MAGIC, *LEGACY_MAGIC_TO_STRATEGY}
+_ALL_MANAGED_MAGICS = {
+    SMC_MAGIC,
+    DAILY_MAGIC,
+    IMPULSE_RETEST_MAGIC,
+    TSM_MAGIC,
+    LEGACY_BOS_MAGIC,
+    FER3ON_PLUS4_MAGIC,
+    *LEGACY_MAGIC_TO_STRATEGY,
+}
 
 
 def _daily_swing_distance(symbol: str, price: float, direction: str) -> float:
@@ -213,7 +225,7 @@ def update_position_trailing(symbol, atr, mtf_modes=None):
         if new_sl is None:
             continue
 
-        allowed, reason = demo_execution_status()
+        allowed, reason = trading_execution_status()
         if not allowed:
             print(f"🛑 TRAILING_ORDER_BLOCKED | {reason}")
             continue

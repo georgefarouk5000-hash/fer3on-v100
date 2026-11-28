@@ -3,13 +3,9 @@
 # Sweep + BOS + FVG/OB + Retest مع score bands حقيقية
 # =========================================
 
-from core.mt5_compat import mt5, MT5_AVAILABLE
-from core.smart_money import (
-    detect_liquidity_sweep,
-    detect_bos,
-    detect_fvg,
-    detect_order_block,
-)
+import math
+
+from core.mt5_compat import mt5
 from core.smc_advanced import analyze_smc_advanced
 
 
@@ -37,19 +33,6 @@ ENTRY_GRADE_BONUS = {
 # =========================================
 
 
-def _inside_zone(price, zone):
-    if not zone:
-        return False
-    try:
-        zone_bot, zone_top = zone
-        low = min(zone_bot, zone_top)
-        high = max(zone_bot, zone_top)
-        return low <= price <= high
-    except Exception:
-        return False
-
-
-
 def get_entry_grade_score(grade):
     return ENTRY_GRADE_SCORE.get(str(grade or "NONE").upper(), 0)
 
@@ -62,6 +45,37 @@ def get_entry_grade_bonus(grade):
 def should_allow_smc_entry(confirmed, grade):
     """Only allow entries that satisfy the structural setup and retest."""
     return bool(confirmed)
+
+
+def get_smc_retest_limit_price(signal, details):
+    """Choose the directional edge of a confirmed retest zone."""
+    if signal not in {"BUY", "SELL"} or not isinstance(details, dict):
+        return None
+    zone = details.get("zone")
+    if not isinstance(zone, (tuple, list)) or len(zone) != 2:
+        return None
+    try:
+        low, high = (float(zone[0]), float(zone[1]))
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(low) or not math.isfinite(high) or low <= 0 or low >= high:
+        return None
+    return low if signal == "BUY" else high
+
+
+def is_smc_limit_entry_passive(signal, entry_price, market_price):
+    try:
+        entry = float(entry_price)
+        market = float(market_price)
+    except (TypeError, ValueError):
+        return False
+    if not math.isfinite(entry) or not math.isfinite(market) or entry <= 0 or market <= 0:
+        return False
+    if signal == "BUY":
+        return entry < market
+    if signal == "SELL":
+        return entry > market
+    return False
 
 
 def _grade_smc(details):
@@ -125,6 +139,98 @@ def _grade_smc(details):
     return confirmed, grade, min(score, 100)
 
 
+def _rate_time(rate):
+    try:
+        return int(rate["time"])
+    except (KeyError, TypeError, IndexError, ValueError):
+        return int(rate.time)
+
+
+def _find_recent_bos(rates, signal, lookback=15, max_age=12):
+    expected = "BOS_UP" if signal == "BUY" else "BOS_DOWN"
+    first_index = max(lookback + 2, len(rates) - max_age)
+    for index in range(len(rates) - 1, first_index - 1, -1):
+        window = rates[index - lookback - 1:index - 1]
+        if len(window) < lookback:
+            continue
+        swing_high = max(float(rate["high"]) for rate in window)
+        swing_low = min(float(rate["low"]) for rate in window)
+        previous_close = float(rates[index - 1]["close"])
+        current_close = float(rates[index]["close"])
+        if expected == "BOS_UP" and current_close > swing_high and previous_close <= swing_high:
+            return index
+        if expected == "BOS_DOWN" and current_close < swing_low and previous_close >= swing_low:
+            return index
+    return None
+
+
+def _find_recent_sweep(rates, signal, lookback=20, max_age=12):
+    expected = "BUY_SWEEP" if signal == "BUY" else "SELL_SWEEP"
+    first_index = max(lookback + 1, len(rates) - max_age)
+    for index in range(len(rates) - 1, first_index - 1, -1):
+        window = rates[index - lookback - 1:index]
+        if len(window) < lookback + 1:
+            continue
+        swing_high = max(float(rate["high"]) for rate in window[:-1])
+        swing_low = min(float(rate["low"]) for rate in window[:-1])
+        current = window[-1]
+        if expected == "BUY_SWEEP" and float(current["low"]) < swing_low and float(current["close"]) > swing_low:
+            return index
+        if expected == "SELL_SWEEP" and float(current["high"]) > swing_high and float(current["close"]) < swing_high:
+            return index
+    return None
+
+
+def _find_retested_zone(rates_m5, bos_index, signal, max_age=30):
+    last = rates_m5[-1]
+    last_open = float(last["open"])
+    last_close = float(last["close"])
+    last_low = float(last["low"])
+    last_high = float(last["high"])
+    directional_close = last_close > last_open if signal == "BUY" else last_close < last_open
+    if not directional_close:
+        return None, None
+
+    start = max(bos_index + 1, len(rates_m5) - max_age - 2)
+    last_index = len(rates_m5) - 1
+    for end_index in range(last_index - 1, start + 1, -1):
+        first = rates_m5[end_index - 2]
+        third = rates_m5[end_index]
+        if signal == "BUY" and float(third["low"]) > float(first["high"]):
+            zone = (float(first["high"]), float(third["low"]))
+        elif signal == "SELL" and float(third["high"]) < float(first["low"]):
+            zone = (float(third["high"]), float(first["low"]))
+        else:
+            continue
+        overlaps = last_low <= zone[1] and last_high >= zone[0]
+        closes_beyond_near_edge = (
+            last_close >= zone[0] if signal == "BUY" else last_close <= zone[1]
+        )
+        if overlaps and closes_beyond_near_edge:
+            return "FVG", zone
+
+    for impulse_start in range(last_index - 3, start + 1, -1):
+        impulse = rates_m5[impulse_start:impulse_start + 3]
+        if len(impulse) != 3:
+            continue
+        bullish = all(float(rate["close"]) > float(rate["open"]) for rate in impulse)
+        bearish = all(float(rate["close"]) < float(rate["open"]) for rate in impulse)
+        pivot = rates_m5[impulse_start - 1]
+        if signal == "BUY" and bullish and float(pivot["close"]) < float(pivot["open"]):
+            zone = (float(pivot["low"]), float(pivot["high"]))
+        elif signal == "SELL" and bearish and float(pivot["close"]) > float(pivot["open"]):
+            zone = (float(pivot["low"]), float(pivot["high"]))
+        else:
+            continue
+        overlaps = last_low <= zone[1] and last_high >= zone[0]
+        closes_beyond_near_edge = (
+            last_close >= zone[0] if signal == "BUY" else last_close <= zone[1]
+        )
+        if overlaps and closes_beyond_near_edge:
+            return "OB", zone
+    return None, None
+
+
 # =========================================
 # SMC ENTRY SEQUENCE
 # =========================================
@@ -137,17 +243,10 @@ def check_smc_entry_sequence(
     rates_h1=None,
     rates_m5=None,
     rates_m15=None,
+    higher_timeframe_bias=None,
     verbose=True,
 ):
-    """
-    Confirm a closed-M5 retest of a directionally aligned FVG, OB, mitigation,
-    or breaker zone, with a directional H1 sweep/BOS or premium/discount
-    alignment as context.
-
-    Sweep and BOS are alternative structural triggers, not mandatory together.
-    Premium/discount alignment adds confluence but is not required when a
-    structural trigger and retested zone are present.
-    """
+    """Confirm an ordered M5 BOS, post-BOS zone retest, and HTF context."""
     if rates_h1 is None:
         rates_h1 = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_H1, 1, 60)
     if rates_m5 is None:
@@ -155,8 +254,13 @@ def check_smc_entry_sequence(
     if rates_m15 is None:
         rates_m15 = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_M15, 1, 60)
 
-    if rates_h1 is None or rates_m5 is None or rates_m15 is None:
-        return False, "NONE", {}
+    if signal not in {"BUY", "SELL"}:
+        return False, "NONE", {"reason": "INVALID_SIGNAL"}
+    if (
+        rates_h1 is None or rates_m5 is None or rates_m15 is None
+        or len(rates_h1) < 20 or len(rates_m5) < 20 or len(rates_m15) < 22
+    ):
+        return False, "NONE", {"reason": "INSUFFICIENT_CLOSED_RATES"}
 
     details = {
         "sweep": False,
@@ -175,35 +279,56 @@ def check_smc_entry_sequence(
         "breaker_zone": None,
         "premium_discount_zone": "NEUTRAL",
         "advanced_score": 0,
+        "setup_type": None,
+        "bos_index": None,
+        "zone_type": None,
+        "zone": None,
+        "raw_zone_type": None,
+        "raw_zone": None,
+        "higher_timeframe_aligned": False,
+        "structural_setup": False,
     }
 
-    sweep = detect_liquidity_sweep(rates_h1, 20)
-    if signal == "BUY" and sweep == "BUY_SWEEP":
-        details["sweep"] = True
-    elif signal == "SELL" and sweep == "SELL_SWEEP":
-        details["sweep"] = True
+    bos_index = _find_recent_bos(rates_m5, signal)
+    details["bos_index"] = bos_index
+    details["bos"] = bos_index is not None
+    sweep_index = _find_recent_sweep(rates_m15, signal)
+    if sweep_index is not None and bos_index is not None:
+        try:
+            details["sweep"] = _rate_time(rates_m15[sweep_index]) <= _rate_time(rates_m5[bos_index])
+        except (AttributeError, TypeError, ValueError):
+            details["sweep"] = False
 
-    bos = detect_bos(rates_h1, 15)
-    if signal == "BUY" and bos == "BOS_UP":
-        details["bos"] = True
-    elif signal == "SELL" and bos == "BOS_DOWN":
-        details["bos"] = True
+    zone_type, zone = (
+        _find_retested_zone(rates_m5, bos_index, signal)
+        if bos_index is not None else (None, None)
+    )
+    details["raw_zone_type"] = zone_type
+    details["raw_zone"] = zone
+    details["structural_setup"] = bool(bos_index is not None and zone is not None)
+    if higher_timeframe_bias is None and len(rates_h1) >= 2:
+        higher_timeframe_bias = (
+            "BUY" if float(rates_h1[-1]["close"]) >= float(rates_h1[-2]["close"])
+            else "SELL"
+        )
+    higher_timeframe_aligned = higher_timeframe_bias == signal
+    details["higher_timeframe_aligned"] = higher_timeframe_aligned
+    if zone_type and higher_timeframe_aligned:
+        details["setup_type"] = "CONTINUATION"
+    elif zone_type and details["sweep"]:
+        details["setup_type"] = "REVERSAL"
+    else:
+        zone_type, zone = None, None
 
-    fvg_sig, fvg_zone = detect_fvg(rates_m5, 18)
-    if signal == "BUY" and "BUY" in str(fvg_sig):
-        details["fvg"] = True
-        details["fvg_zone"] = fvg_zone
-    elif signal == "SELL" and "SELL" in str(fvg_sig):
-        details["fvg"] = True
-        details["fvg_zone"] = fvg_zone
-
-    ob_sig, ob_zone = detect_order_block(rates_m5, 40)
-    if signal == "BUY" and "BUY" in str(ob_sig):
-        details["ob"] = True
-        details["ob_zone"] = ob_zone
-    elif signal == "SELL" and "SELL" in str(ob_sig):
-        details["ob"] = True
-        details["ob_zone"] = ob_zone
+    details["zone_type"] = zone_type
+    details["zone"] = zone
+    details["retest"] = zone is not None
+    details["fvg"] = zone_type == "FVG"
+    details["ob"] = zone_type == "OB"
+    if details["fvg"]:
+        details["fvg_zone"] = zone
+    if details["ob"]:
+        details["ob_zone"] = zone
 
     advanced = analyze_smc_advanced(rates_h1, rates_m5, signal=signal)
     pd_zone = advanced.get("premium_discount", {}).get("zone", "NEUTRAL")
@@ -217,17 +342,8 @@ def check_smc_entry_sequence(
         details["breaker"] = True
         details["breaker_zone"] = advanced.get("breaker", {}).get("zone")
 
-    current_price = rates_m5[-1]["close"]
-    for zone_name, zone_key in (
-        ("FVG", "fvg_zone"),
-        ("OB", "ob_zone"),
-        ("MITIGATION", "mitigation_zone"),
-        ("BREAKER", "breaker_zone"),
-    ):
-        if _inside_zone(current_price, details.get(zone_key)):
-            details["retest"] = True
-            details["retest_zone_type"] = zone_name
-            break
+    if zone_type:
+        details["retest_zone_type"] = zone_type
 
     details["advanced_score"] = round(
         advanced.get("buy_score", 0) if signal == "BUY" else advanced.get("sell_score", 0),
@@ -243,6 +359,7 @@ def check_smc_entry_sequence(
     ])
 
     confirmed, grade, grade_score = _grade_smc(details)
+    confirmed = bool(confirmed and details["setup_type"])
     if confirmed and details["advanced_score"] >= 5 and grade in ("B", "B+"):
         grade = "A" if grade == "B+" else "B+"
         grade_score = min(96, grade_score + 8)

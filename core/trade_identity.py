@@ -5,7 +5,10 @@ from typing import Dict, Optional
 from core.settings import (
     DAILY_MAGIC,
     SMC_MAGIC,
+    IMPULSE_RETEST_MAGIC,
     TSM_MAGIC,
+    LEGACY_BOS_MAGIC,
+    FER3ON_PLUS4_MAGIC,
     RECOVERY_MAGIC,
     SURVIVAL_MAGIC,
 )
@@ -14,7 +17,9 @@ from core.settings import (
 STRATEGY_TO_MAGIC = {
     "DAILY": int(DAILY_MAGIC),
     "SMC": int(SMC_MAGIC),
+    "IMPULSE_RETEST": int(IMPULSE_RETEST_MAGIC),
     "TSM": int(TSM_MAGIC),
+    "FER3ON_PLUS4": int(FER3ON_PLUS4_MAGIC),
     # AUDIT FIX: registered so magic_from_strategy()/resolve_trade_identity()
     # resolve these correctly if any of the orphaned RECOVERY/SURVIVAL
     # modules is ever wired into a live entry path -- see core/settings.py's
@@ -27,6 +32,7 @@ LEGACY_MAGIC_TO_STRATEGY = {
     1001: "SCALP",
     3001: "SWING",
     5001: "MICRO",
+    int(LEGACY_BOS_MAGIC): "BOS",
     100000: "SMC",  # legacy sample/runtime magic detected in current codebase
 }
 

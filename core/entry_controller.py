@@ -1,15 +1,15 @@
 # =============================================================================
-# FER3ON — PHASE 2 | ENTRY CONTROLLER + STRUCTURAL SL (Demo)
+# FER3ON — PHASE 2 | ENTRY CONTROLLER + STRUCTURAL SL
 # =============================================================================
 # Replaces "enter at market the instant a signal fires" with:
 #   1. A pullback LIMIT entry plan (retracement of PULLBACK_DEPTH_ATR × ATR),
 #      valid for ENTRY_TTL_BARS bars, then expired.
 #   2. A STRUCTURE-anchored SL: beyond the opposing swing ± ATR buffer,
-#      hard-capped at the shared STRUCTURAL_SL_CAP_DOLLARS limit.
+#      with no application price-distance cap.
 #
 # MODE: advisory by default (PHASE2_ENTRY_CONTROLLER_LIVE_ENABLED = False):
 # plans are computed + logged, live orders untouched. Flipping the live flag
-# on Demo makes these the values handed to the finalizer.
+# on makes these the values handed to the finalizer.
 #
 # SAFETY CONTRACT (same as analytics/shadow_counterfactual.py):
 #   - Never raises. Never imports execution code (no MT5 / trade_executor).
@@ -121,7 +121,7 @@ def compute_structural_sl_dist(
     structure_analysis: Optional[Dict[str, Any]] = None,
     strategy: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
-    """SL distance anchored beyond the opposing swing, hard-capped.
+    """SL distance anchored beyond the opposing swing without a price cap.
     Returns a dict or None. NEVER raises."""
     try:
         d = str(direction or "").upper()
@@ -130,29 +130,33 @@ def compute_structural_sl_dist(
         if entry <= 0 or d not in ("BUY", "SELL"):
             return None
 
-        cap = float(_cfg("STRUCTURAL_SL_CAP_DOLLARS", 15.0))
         buf = float(_cfg("STRUCTURAL_SL_ATR_BUFFER", 0.3)) * atr_v
 
         raw_level = _swing_level(structure_analysis, d)
         lvl = _swing_level(structure_analysis, d, entry)
         if lvl is None:
             if raw_level is not None:
-                return {"sl_dist": None, "source": "structure_invalid", "cap": cap,
+                return {"sl_dist": None, "source": "structure_invalid", "cap": None,
                         "reason": "swing_level_on_wrong_side_of_entry"}
             if atr_v <= 0:
                 return None
             dist = 1.5 * atr_v
-            return {"sl_dist": round(min(dist, cap), 2), "source": "atr_fallback",
-                    "cap": cap, "capped": dist > cap}
+            fallback_cap = float(_cfg("MAX_SL_DISTANCE_DOLLARS", 15.0))
+            return {
+                "sl_dist": round(min(dist, fallback_cap), 2),
+                "source": "atr_fallback",
+                "cap": fallback_cap,
+                "capped": dist > fallback_cap,
+            }
 
         sl_price = (lvl - buf) if d == "BUY" else (lvl + buf)
         dist = (entry - sl_price) if d == "BUY" else (sl_price - entry)
         if dist <= 0:
-            return {"sl_dist": None, "source": "structure_invalid", "cap": cap,
+            return {"sl_dist": None, "source": "structure_invalid", "cap": None,
                     "reason": "swing_level_on_wrong_side_of_entry"}
 
-        return {"sl_dist": round(min(dist, cap), 2), "source": "structure",
-                "cap": cap, "uncapped_dist": round(dist, 2), "capped": dist > cap,
+        return {"sl_dist": round(dist, 2), "source": "structure",
+                "cap": None, "uncapped_dist": round(dist, 2), "capped": False,
                 "swing_level": round(lvl, 5), "buffer": round(buf, 5)}
     except Exception:
         return None

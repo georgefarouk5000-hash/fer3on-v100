@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from core.mt5_compat import mt5, MT5_AVAILABLE
-from core.demo_execution import demo_execution_status
+from core.trading_execution import trading_execution_status
 from core.trade_identity import strategy_from_magic
 from execution.multi_tp import (
     compute_tp_prices,
@@ -32,7 +32,7 @@ def process_tp_ladders(symbol: str) -> None:
     """
     if not MT5_AVAILABLE or mt5 is None:
         return
-    allowed, reason = demo_execution_status()
+    allowed, reason = trading_execution_status()
     if not allowed:
         print(f"🛑 TP_MONITOR_ORDER_BLOCKED | {reason}")
         return
@@ -116,7 +116,7 @@ def process_tp_ladders(symbol: str) -> None:
                     'magic': int(getattr(pos, 'magic', 0) or 0),
                 }
 
-                allowed, reason = demo_execution_status()
+                allowed, reason = trading_execution_status()
                 if not allowed:
                     print(f"🛑 TP_MONITOR_ORDER_BLOCKED | {reason}")
                     return

@@ -16,6 +16,7 @@ REQUIRED_MT5_API = {
     "symbol_info_tick",
     "symbol_info",
     "positions_get",
+    "orders_get",
     "history_deals_get",
     "order_check",
     "order_send",
@@ -26,8 +27,8 @@ def _make_stub():
     _Tick = namedtuple("Tick", ["bid", "ask"])
     _SymbolInfo = namedtuple(
         "SymbolInfo",
-        ["trade_tick_value", "volume_step", "point", "filling_mode"],
-        defaults=(0.10, 0.01, 0.01, 1),
+        ["trade_tick_value", "volume_step", "point", "filling_mode", "digits"],
+        defaults=(0.10, 0.01, 0.01, 1, 2),
     )
     _AccountInfo = namedtuple(
         "AccountInfo",
@@ -55,6 +56,8 @@ def _make_stub():
 
         ORDER_TYPE_BUY = 0
         ORDER_TYPE_SELL = 1
+        ORDER_TYPE_BUY_LIMIT = 2
+        ORDER_TYPE_SELL_LIMIT = 3
         POSITION_TYPE_BUY = 0
         POSITION_TYPE_SELL = 1
         ACCOUNT_MARGIN_MODE_RETAIL_HEDGING = 2
@@ -64,9 +67,13 @@ def _make_stub():
         ORDER_FILLING_RETURN = 2
 
         ORDER_TIME_GTC = 0
+        ORDER_TIME_SPECIFIED = 2
         TRADE_ACTION_DEAL = 1
         TRADE_ACTION_SLTP = 2
+        TRADE_ACTION_PENDING = 5
+        TRADE_ACTION_REMOVE = 8
         TRADE_RETCODE_DONE = 10009
+        TRADE_RETCODE_PLACED = 10008
 
         def initialize(self, *args, **kwargs):
             return True
@@ -95,6 +102,9 @@ def _make_stub():
         def positions_get(self, *args, **kwargs):
             return []
 
+        def orders_get(self, *args, **kwargs):
+            return []
+
         def history_deals_get(self, *args, **kwargs):
             return []
 
@@ -120,6 +130,19 @@ def connect_mt5():
             return False
 
     return True
+
+
+def mt5_last_error_text() -> str:
+    """Return MT5's last API error for diagnostics without masking failures."""
+    if mt5 is None:
+        return "MT5_CLIENT_UNAVAILABLE"
+    last_error = getattr(mt5, "last_error", None)
+    if not callable(last_error):
+        return "MT5_LAST_ERROR_API_UNAVAILABLE"
+    try:
+        return str(last_error())
+    except Exception as exc:
+        return f"MT5_LAST_ERROR_QUERY_FAILED:{type(exc).__name__}:{exc}"
 
 
 try:

@@ -12,10 +12,6 @@
 * Portfolio Brain
 * Unified Decision Layer
 
-خارطة التطوير المستقبلية، بما فيها التوسع متعدد الرموز وموجّه الاستراتيجيات
-وطريقة فرز المواد التعليمية، موثقة في
-[docs/FUTURE_DEVELOPMENT_ROADMAP_AR.md](docs/FUTURE_DEVELOPMENT_ROADMAP_AR.md).
-
 ---
 
 ## 🎯 بنية FER3ON-V100
@@ -269,7 +265,7 @@ python main.py         # تشغيل البوت يدويًا
 1. ❌ **لا تداول** عند daily_loss_capped, emergency_stop, market_unsafe, news_pause, broker_unavailable
 2. ❌ **لا تداول** عند AI meta orchestrator يطلب اتجاه عكسي بـ override_strength ≥ 0.85
 3. ❌ **لا تداول** عند no_signal أو spread_catastrophic أو ATR_insufficient
-4. 🛑 **demo/live** validation عند الإقلاع
+4. 🛑 **execution** validation عند الإقلاع
 5. 🛑 hard caps في `core/settings.py` غير قابلة للتجاوز برمجياً
 
 ---

@@ -52,10 +52,12 @@ def t_settings():
     assert s.COMPOSITE_MICRO_MIN == 38
     assert s.V7_THRESHOLD_ASIA == 60, "Asia should be 60 not 70"
     assert s.ADAPTIVE_LEARNING_ENABLED is True
-    assert s.HARD_RISK_DAILY_LOSS_PERCENT == 10.0, "daily safety cap should remain unified at 10%"
+    assert s.HARD_RISK_DAILY_LOSS_PERCENT == 25.0, "daily safety cap should be 25% of balance"
+    assert s.MAX_TRADE_RISK_PERCENT == 10.0
+    assert s.MAX_TOTAL_OPEN_RISK_PERCENT == 25.0
     assert s.HARD_RISK_MAX_PER_TRADE == 0.50, "per-trade cap should remain 0.50"
     return (f"Quality=55, Asia=60, Composite[full/red/micro]=72/56/42, "
-            f"safety caps preserved (3%/0.5%)")
+            f"risk caps=10% per trade / 25% daily and open exposure")
 
 
 # ============================================================================
@@ -243,11 +245,13 @@ def t_bridge():
 def t_safety_preserved():
     from core import settings as s
     # هذه القيم لا يجب أن تتغير
-    assert s.HARD_RISK_DAILY_LOSS_PERCENT == 10.0
+    assert s.HARD_RISK_DAILY_LOSS_PERCENT == 25.0
+    assert s.MAX_TRADE_RISK_PERCENT == 10.0
+    assert s.MAX_TOTAL_OPEN_RISK_PERCENT == 25.0
     assert s.HARD_RISK_MAX_PER_TRADE == 0.50
     assert s.ANTI_REVENGE_ENABLED is True
-    assert s.MAX_RISK_TOTAL == 0.75
-    return "Safety caps untouched: daily 3%, per-trade 0.50%, anti-revenge ON, max_total 0.75"
+    assert s.MAX_RISK_TOTAL == 1.5
+    return "Safety caps: trade loss 10%, daily loss/open risk 25%, nominal risk ceiling 1.5%"
 
 
 # ============================================================================

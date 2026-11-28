@@ -126,7 +126,6 @@ core/trade_executor.py: build & send order  [LAYER 3: Execution]
 | KILL_SWITCH_ALLOWED_EXEC_GRADES | core/settings.py | Safety |
 | KILL_SWITCH_GRACE_ENABLED | core/settings.py | Safety |
 | QUALITY_SCORE_TRUST_ENABLED | core/settings.py | Authority |
-| LONDON_VOLATILE_BLOCK_ENABLED | core/settings.py | Authority (runtime gate) |
 
 All values read directly from core/settings.py (never from hardcoded defaults).
 

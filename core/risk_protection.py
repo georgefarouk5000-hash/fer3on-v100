@@ -10,6 +10,7 @@ from core.risk_manager import (
     get_risk_state,
     record_trade_result,
 )
+from core.settings import MAX_DAILY_LOSS_PERCENT
 
 # Backward-compatible state mirrors
 last_trade_time = 0
@@ -19,7 +20,6 @@ last_reset_day = None
 daily_start_balance = 0
 
 MAX_CONSECUTIVE_LOSSES = 5
-MAX_DAILY_LOSS_PERCENT = 3
 REVENGE_TRIGGER_LOSSES = 2
 RECOVERY_RISK_MULT = 0.50
 

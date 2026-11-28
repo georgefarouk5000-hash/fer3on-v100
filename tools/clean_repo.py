@@ -1,4 +1,3 @@
-import os
 import shutil
 from pathlib import Path
 
@@ -7,30 +6,19 @@ ROOT = Path(__file__).resolve().parents[1]
 TARGET_DIRS = [
     "__pycache__",
     ".pytest_cache",
-    "runtime/logs",
-    "runtime/state",
 ]
-
-TARGET_EXTENSIONS = [".log", ".sqlite", ".sqlite3", ".db", ".tmp", ".bak"]
 
 
 def clean_repo() -> int:
     removed = []
     for rel in TARGET_DIRS:
         path = ROOT / rel
-        if path.exists():
-            shutil.rmtree(path, ignore_errors=True)
+        if path.is_dir():
+            resolved_path = path.resolve()
+            if ROOT not in resolved_path.parents:
+                raise ValueError(f"Refusing to clean path outside repository: {rel}")
+            shutil.rmtree(resolved_path)
             removed.append(str(path.relative_to(ROOT)))
-
-    for path in ROOT.rglob("*"):
-        if not path.is_file():
-            continue
-        if path.suffix.lower() in TARGET_EXTENSIONS:
-            try:
-                path.unlink()
-                removed.append(str(path.relative_to(ROOT)))
-            except Exception:
-                pass
 
     print("Cleaned repository artifacts:")
     for item in removed:

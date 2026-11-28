@@ -30,7 +30,7 @@ this pass.
 
 from __future__ import annotations
 
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 
 # Reference snapshot only -- NOT read by get_risk_policy() below. Documents
@@ -59,7 +59,7 @@ DEFAULT_RISK_POLICY: Dict[str, Any] = {
 }
 
 
-def get_risk_policy() -> Dict[str, Any]:
+def get_risk_policy(balance: Optional[float] = None) -> Dict[str, Any]:
     """Return the canonical risk policy, read live from core.settings.
 
     Every field is sourced directly from core.settings (or from
@@ -68,12 +68,19 @@ def get_risk_policy() -> Dict[str, Any]:
     a value that disagrees with what the live path actually enforces.
     """
     from core import settings as _settings
+    from core.risk_limits import daily_loss_limit_usd
+
+    reference_balance = float(balance or _settings.BASE_ACCOUNT_BALANCE)
 
     return {
-        "max_daily_loss_usd": _settings.MAX_DAILY_LOSS_USD,
+        "max_daily_loss_usd": daily_loss_limit_usd(reference_balance),
+        "daily_limit_balance_reference": reference_balance,
+        "max_daily_loss_pct": _settings.MAX_DAILY_LOSS_PERCENT,
+        "max_trade_risk_pct": _settings.MAX_TRADE_RISK_PERCENT,
         "max_daily_risk_pct": _settings.MAX_RISK_PER_DAY_PERCENT,
         "max_position_risk_pct": _settings.RISK_PER_TRADE_PERCENT,
-        "max_total_risk_pct": _settings.MAX_RISK_TOTAL,
+        "max_total_risk_pct": _settings.MAX_TOTAL_OPEN_RISK_PERCENT,
+        "max_nominal_trade_risk_pct": _settings.MAX_RISK_TOTAL,
         "max_open_trades": _settings.MAX_OPEN_TRADES,
         "max_daily_trades": _settings.MAX_DAILY_TRADES,
         "max_open_per_strategy": _settings.MAX_OPEN_PER_STRATEGY,

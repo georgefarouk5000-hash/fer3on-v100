@@ -30,6 +30,8 @@ from typing import List, Set
 from analytics.truth_layer import TradeRecord, append_trade, load_all_trades
 from core.data_integrity import HISTORY_FILE
 
+FINAL_TRADE_RESULTS = {"WIN", "LOSS", "BREAKEVEN"}
+
 
 # =============================================================================
 # FIELD MAPPING — trades.csv → TradeRecord
@@ -165,8 +167,8 @@ def sync_csv_to_truth_layer() -> dict:
             for row in reader:
                 result = str(row.get("result") or "").upper()
 
-                # تجاهل الصفقات المفتوحة
-                if result == "OPEN" or result == "":
+                # Only confirmed terminal outcomes belong in performance analytics.
+                if result not in FINAL_TRADE_RESULTS:
                     skipped_open += 1
                     continue
 
@@ -225,7 +227,7 @@ def load_all_trades_merged() -> List[TradeRecord]:
             reader = csv.DictReader(f)
             for row in reader:
                 result = str(row.get("result") or "").upper()
-                if result == "OPEN" or result == "":
+                if result not in FINAL_TRADE_RESULTS:
                     continue
                 try:
                     ticket = int(float(str(row.get("ticket") or 0)))

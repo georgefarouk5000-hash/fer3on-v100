@@ -239,7 +239,7 @@ def should_block_trade(
     except Exception as exc:
         return True, f"KILL_SWITCH_DAILY_PNL_UNAVAILABLE_{type(exc).__name__}"
     daily_loss = float(daily_status["daily_loss"])
-    daily_limit = float(_settings.MAX_DAILY_LOSS_USD)
+    daily_limit = float(daily_status["daily_loss_limit_usd"])
     if daily_loss >= daily_limit:
         return True, (
             f"KILL_SWITCH_DAILY_LOSS_{strat}_loss={daily_loss:.2f}_"

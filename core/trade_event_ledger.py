@@ -102,7 +102,10 @@ def build_mt5_trade_comment(strategy: str, correlation_id: str) -> str:
     strategy_code = {
         "DAILY": "D",
         "SMC": "S",
+        "IMPULSE_RETEST": "I",
         "TSM": "T",
+        "BOS": "B",
+        "FER3ON_PLUS4": "P",
     }.get(str(strategy or "").upper(), "S")
     return f"F3-{strategy_code}-{str(correlation_id)[:24]}"[:31]
 
@@ -309,6 +312,5 @@ def claim_candidate_record(path: str, record: dict[str, Any]) -> bool:
             handle.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
             handle.flush()
             os.fsync(handle.fileno())
-        if candidate_id:
-            known.add(candidate_id)
-    return True
+        known.add(candidate_id)
+        return True

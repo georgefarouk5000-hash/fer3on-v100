@@ -19,9 +19,10 @@ from core.risk_manager import register_loss, register_win
 from core.portfolio_risk_authority import record_trade_close, record_trade_partial_close
 from analytics.truth_layer import TradeRecord, append_trade
 from core.trade_identity import resolve_trade_identity
-from core.settings import BUILD_ID
+from core.settings import BUILD_ID, SYMBOL
 from core.account_scope import get_cached_account_id
 from core.trade_event_ledger import append_trade_event
+from core.mt5_time import infer_mt5_utc_offset_seconds, mt5_timestamp_to_utc
 
 # =========================================
 # FILE
@@ -85,6 +86,10 @@ def _parse_entry_conditions(value):
     except (TypeError, ValueError):
         return []
     return [str(item) for item in parsed if str(item)] if isinstance(parsed, list) else []
+
+
+def _mt5_datetime_utc(value, offset_seconds):
+    return datetime.fromisoformat(mt5_timestamp_to_utc(value, offset_seconds))
 
 
 def _build_position_summaries(deals):
@@ -299,7 +304,46 @@ def shadow_reconcile_open_records(*, history_file: str = HISTORY_FILE,
         return result
 
 
-def sync_mt5_history():
+def _mt5_history_query_end(now_utc=None, offset_seconds=0):
+    """Build a history bound that covers MT5 server time as well as local UTC."""
+    current_utc = now_utc or datetime.now(timezone.utc)
+    if current_utc.tzinfo is None:
+        raise ValueError("now_utc must be timezone-aware")
+    latest_time = current_utc.astimezone(timezone.utc)
+
+    try:
+        tick = mt5.symbol_info_tick(SYMBOL) if mt5 is not None else None
+    except Exception as error:
+        print(f"⚠️ MT5 server clock unavailable for history bound: {error}")
+        tick = None
+
+    tick_timestamp = None
+    if tick is not None:
+        try:
+            tick_timestamp = float(getattr(tick, "time_msc", 0) or 0) / 1000.0
+        except (TypeError, ValueError, OverflowError):
+            tick_timestamp = None
+        if not tick_timestamp:
+            try:
+                tick_timestamp = float(getattr(tick, "time", 0) or 0)
+            except (TypeError, ValueError, OverflowError):
+                tick_timestamp = None
+
+    if tick_timestamp and tick_timestamp > 0:
+        try:
+            latest_time = max(
+                latest_time,
+                _mt5_datetime_utc(tick_timestamp, offset_seconds),
+            )
+        except (OSError, OverflowError, ValueError):
+            print("⚠️ MT5 server clock returned an invalid timestamp")
+    else:
+        print("⚠️ MT5 server tick unavailable; using UTC history bound with 24h headroom")
+
+    return latest_time + timedelta(days=1)
+
+
+def sync_mt5_history(offset_seconds=None):
     if not MT5_AVAILABLE or mt5 is None:
         print("⚠️ MT5 unavailable — history sync skipped")
         return {"synced": 0, "history_rows": 0, "memory_rows": 0,
@@ -319,6 +363,19 @@ def sync_mt5_history():
         }
 
     initialize_mt5_history()
+    if offset_seconds is None:
+        try:
+            tick = mt5.symbol_info_tick(SYMBOL)
+        except Exception as error:
+            print(f"[MT5_TIME] could not infer history offset from tick: {error}")
+            tick = None
+        offset_seconds = infer_mt5_utc_offset_seconds(tick)
+        if offset_seconds is None:
+            print(
+                "[MT5_TIME] history offset unavailable; recording raw MT5 "
+                "timestamps without correction"
+            )
+            offset_seconds = 0
 
     reconciliation = shadow_reconcile_open_records()
     if reconciliation.get("candidates"):
@@ -330,7 +387,7 @@ def sync_mt5_history():
     try:
         deals = mt5.history_deals_get(
             datetime(2024, 1, 1, tzinfo=timezone.utc),
-            datetime.now(timezone.utc) + timedelta(hours=1),
+            _mt5_history_query_end(offset_seconds=offset_seconds),
         )
         if deals is None:
             print("❌ NO MT5 HISTORY")
@@ -354,7 +411,10 @@ def sync_mt5_history():
                 if getattr(deal, "entry", None) != 0:
                     continue
                 position_id = int(getattr(deal, "position_id", 0) or 0)
-                opened_at = float(getattr(deal, "time", 0) or 0)
+                opened_at = _mt5_datetime_utc(
+                    float(getattr(deal, "time", 0) or 0),
+                    offset_seconds,
+                ).timestamp()
                 if position_id and opened_at > baseline_timestamp:
                     positions_opened_after_baseline.add(position_id)
 
@@ -364,7 +424,10 @@ def sync_mt5_history():
                 if getattr(deal, "entry", None) in CLOSE_ENTRY_TYPES
                 and int(getattr(deal, "position_id", 0) or 0)
                 in positions_opened_after_baseline
-                and float(getattr(deal, "time", 0) or 0) >= baseline_timestamp
+                and _mt5_datetime_utc(
+                    float(getattr(deal, "time", 0) or 0),
+                    offset_seconds,
+                ).timestamp() >= baseline_timestamp
             }
 
         # Deal events are immutable evidence. Their composite key prevents
@@ -473,8 +536,9 @@ def sync_mt5_history():
                 "entry_cost_complete": bool(summary_event.get("entry_cost_complete")),
                 "outcome": outcome,
                 "is_final_close": bool(summary_event.get("is_final_close")),
-                "timestamp": datetime.fromtimestamp(
-                    float(getattr(deal, "time", 0) or 0), tz=timezone.utc
+                "timestamp": _mt5_datetime_utc(
+                    float(getattr(deal, "time", 0) or 0),
+                    offset_seconds,
                 ).isoformat(),
                 "shadow_only": False,
             }
@@ -555,6 +619,8 @@ def sync_mt5_history():
                 )
 
         new_rows = []
+        processed_deal_tickets = set()
+        deal_sync_errors = []
         synced_history = 0
         synced_memory = 0
         synced_adaptive = 0
@@ -622,10 +688,10 @@ def sync_mt5_history():
                         print(
                             f"⚠️ SYNC_UNRESOLVED_RECORDED_AS_MANUAL | ticket={deal.ticket} "
                             f"magic={getattr(deal, 'magic', 0)} profit={deal.profit} "
-                            f"time={datetime.fromtimestamp(deal.time, tz=timezone.utc).isoformat()}"
+                            f"time={_mt5_datetime_utc(deal.time, offset_seconds).isoformat()}"
                         )
 
-                close_dt = datetime.fromtimestamp(deal.time, tz=timezone.utc)
+                close_dt = _mt5_datetime_utc(deal.time, offset_seconds)
                 close_ticket = int(getattr(deal, "position_id", None) or deal.ticket)
                 summary_event = close_summary_by_ticket.get(int(deal.ticket), {})
                 total_profit = float(
@@ -676,6 +742,7 @@ def sync_mt5_history():
                     )
                     or history_by_ticket.get(str(close_ticket), {})
                 )
+                has_history_record = bool(trade_open_record)
                 open_volume = float(position_summary.get("open_volume", 0.0) or 0.0)
                 exit_volume = float(position_summary.get("exit_volume", 0.0) or 0.0)
                 average_exit_price = (
@@ -686,7 +753,7 @@ def sync_mt5_history():
                 )
                 open_time = position_summary.get("open_time")
                 trade_open_time = (
-                    datetime.fromtimestamp(open_time, tz=timezone.utc).isoformat()
+                    _mt5_datetime_utc(open_time, offset_seconds).isoformat()
                     if open_time is not None
                     else close_dt.isoformat()
                 )
@@ -718,8 +785,6 @@ def sync_mt5_history():
                     BUILD_ID,
                     decision_id,
                 ]
-                new_rows.append(row)
-
                 # DATA-INTEGRITY FIX: this used to always append a brand-new
                 # HISTORY_FILE row keyed by deal.ticket (the closing deal's own
                 # id, which never matches the open-time row — see the
@@ -744,14 +809,15 @@ def sync_mt5_history():
                 # (has_open_record is False — a manually-opened trade, or one
                 # opened before this bot instance ran).
                 ticket_str = str(close_ticket)
-                if has_open_record:
+                history_result = result if is_final_close else "OPEN"
+                if has_history_record:
                     upsert_csv_row(
                         HISTORY_FILE,
                         HISTORY_COLUMNS,
                         "ticket",
                         close_ticket,
                         {
-                            "result": result,
+                            "result": history_result,
                             "profit": round(total_profit, 2),
                             "entry_cost_complete": bool(
                                 summary_event.get("entry_cost_complete")
@@ -770,7 +836,7 @@ def sync_mt5_history():
                             "signal": trade_type,
                             "lot": round(open_volume or float(deal.volume or 0), 2),
                             "profit": round(total_profit, 2),
-                            "result": result,
+                            "result": history_result,
                             "strategy": strategy,
                             "session": session,
                             "market_regime": market_regime,
@@ -797,6 +863,8 @@ def sync_mt5_history():
                             "account_id": get_cached_account_id(),
                         },
                     )
+                processed_deal_tickets.add(int(deal.ticket))
+                new_rows.append(row)
                 if ticket_str not in history_existing_tickets:
                     history_existing_tickets.add(ticket_str)
                     synced_history += 1
@@ -861,7 +929,7 @@ def sync_mt5_history():
                         }
                         exit_time = position_summary.get("close_time")
                         final_close_time = (
-                            datetime.fromtimestamp(exit_time, tz=timezone.utc).isoformat()
+                            _mt5_datetime_utc(exit_time, offset_seconds).isoformat()
                             if exit_time is not None
                             else close_dt.isoformat()
                         )
@@ -974,8 +1042,14 @@ def sync_mt5_history():
 
             except Exception as error:
                 print(f"❌ DEAL ERROR: {error}")
+                deal_sync_errors.append({
+                    "deal_ticket": int(getattr(deal, "ticket", 0) or 0),
+                    "error": str(error),
+                })
 
         for event in new_event_records:
+            if event["deal_ticket"] not in processed_deal_tickets:
+                continue
             position_id = int(event.get("position_id", 0) or 0)
             decision_id = str(event.get("decision_id") or "")
             correlation_id = decision_id or f"mt5-position-{account_id}-{position_id}"
@@ -1004,12 +1078,16 @@ def sync_mt5_history():
                 fee=round(float(summary.get("fee", 0.0) or 0.0), 4),
                 deal_tickets=summary.get("close_deal_tickets", []),
             )
-        if new_event_records:
+        persisted_event_records = [
+            event for event in new_event_records
+            if event["deal_ticket"] in processed_deal_tickets
+        ]
+        if persisted_event_records:
             parent = os.path.dirname(DEAL_EVENTS_FILE)
             if parent:
                 os.makedirs(parent, exist_ok=True)
             with open(DEAL_EVENTS_FILE, "a", encoding="utf-8") as handle:
-                for event in new_event_records:
+                for event in persisted_event_records:
                     handle.write(json.dumps(event, ensure_ascii=False) + "\n")
 
         if len(new_rows) > 0:
@@ -1032,8 +1110,13 @@ def sync_mt5_history():
             "history_rows": synced_history,
             "memory_rows": synced_memory,
             "adaptive_rows": synced_adaptive,
-            "close_events": close_events,
+            "close_events": [
+                event for event in close_events
+                if event["deal_ticket"] in processed_deal_tickets
+            ],
             "certification_closed_trades": certification.get("closed_trade_count", 0),
+            "deal_errors": deal_sync_errors,
+            "error": "DEAL_SYNC_INCOMPLETE" if deal_sync_errors else None,
         }
 
     except Exception as error:

@@ -91,7 +91,7 @@ def _system_registry() -> List[Dict[str, Any]]:
             "outcome_source": "outcome",
             "sample_semantics": "counterfactual_exit_simulation",
             "decision_candidate": True,
-            "note": "إعادة تشغيل بحثية تقريبية بـATR الدخول وOHLC محافظ، دون تكاليف افتراضية؛ تُقارن بصافي الإغلاق الفعلي المكتمل التكاليف.",
+            "note": "محاكاة بحثية تبدأ من وقت/سعر فتح MT5 الفعليين والوقف المرسل، باستخدام OHLC محافظ؛ بلا تكاليف افتراضية وتُقارن بصافي الإغلاق الفعلي المكتمل التكاليف.",
         },
         {
             "id": "opportunity_allocator",
@@ -284,12 +284,21 @@ def _actual_results_by_candidate(
         correlation_id = str(row.get("correlation_id") or "")
         if not correlation_id:
             continue
-        if event_type == "DECISION" and row.get("candidate_id"):
-            decisions[correlation_id] = str(row["candidate_id"])
+        candidate_id = str(row.get("candidate_id") or "")
+        if candidate_id and event_type in {
+            "DECISION",
+            "DECISION_EXECUTION_RESULT",
+            "TRADE_OPENED",
+        }:
+            decisions[correlation_id] = candidate_id
+        if event_type == "DECISION_EXECUTION_RESULT" and candidate_id:
+            decisions[correlation_id] = candidate_id
         elif event_type == "TRADE_CLOSED":
             if row.get("entry_cost_complete") is not True:
                 incomplete += 1
                 continue
+            if candidate_id:
+                decisions[correlation_id] = candidate_id
             try:
                 profit = float(row["total_position_net_profit"])
             except (KeyError, TypeError, ValueError):

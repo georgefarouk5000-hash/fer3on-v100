@@ -34,16 +34,12 @@ ever meaningfully trigger.
 
 **Problem:** The risk tier (small/medium/large account) was selected purely
 from `BASE_ACCOUNT_BALANCE`, and that value itself came from two env vars
-with an *aggressive* fallback: if `ACCOUNT_MODE` was left unset (default
-`'DEMO'`), `BASE_ACCOUNT_BALANCE` silently became `1000.0`, landing in the
-large-account tier (`MAX_LOT=0.10`, 10% daily risk). If this ever ran
-against a real account without `ACCOUNT_MODE=REAL` + `ACCOUNT_BALANCE_USD`
-set correctly, it would silently use the most aggressive profile in the
-file.
+with an *aggressive* fallback: if `ACCOUNT_BALANCE_USD` was left unset,
+`BASE_ACCOUNT_BALANCE` silently became `1000.0`, landing in the
+large-account tier (`MAX_LOT=0.10`, 10% daily risk).
 
 **Fix:**
-- `ACCOUNT_MODE=REAL`/`LIVE`/`LIVE_TRADING` with no explicit
-  `ACCOUNT_BALANCE_USD` now fails safe to the **smallest** tier ($50,
+- A missing `ACCOUNT_BALANCE_USD` now fails safe to the **smallest** tier ($50,
   `MAX_LOT=0.01`) instead of assuming $1000, and prints a warning.
 - Two hard ceilings now apply **after** tier selection, so no tier —
   including ones you edit later — can exceed them:
@@ -75,23 +71,6 @@ in `core/settings.py` — search for `FER3ON FINAL` comments to find them.
 hardcoded `100` that could silently drift from `settings.py`.
 
 ---
-
-## [MAIN-1] — `main.py`: London open volatile-window hard block (ported from V3.7)
-
-V3.7 documented a 33% win rate and –$178 P&L across 36 trades during the
-08:00–10:00 UTC London open. `_build_live_snapshot()` now blocks **every**
-strategy during this window, before any regime/structure/ATR work runs for
-that tick (saves compute on a snapshot that would be discarded anyway):
-
-```python
-LONDON_VOLATILE_BLOCK_ENABLED = True   # core/settings.py
-LONDON_VOLATILE_START = 8
-LONDON_VOLATILE_END   = 10
-```
-
-Verified: a snapshot built at 09:30 UTC returns
-`reason='LONDON_VOLATILE_WINDOW_BLOCK (08:00-10:00 UTC)'`; a snapshot at
-11:00 UTC proceeds past this check normally.
 
 ---
 

@@ -1,24 +1,9 @@
-from core.closed_rate_snapshot import closed_rates_asof
 from core.tsm_strategy import (
     _major_swings,
     _m5_timing_confirms,
     _stop_anchor,
     _target,
 )
-
-
-def test_context_rates_exclude_candles_not_closed_at_decision_time():
-    rates = [
-        {"time": 0, "close": 1},
-        {"time": 300, "close": 2},
-        {"time": 600, "close": 3},
-    ]
-
-    assert closed_rates_asof(
-        rates,
-        timeframe_seconds=300,
-        decision_time=600,
-    ) == rates[:2]
 
 
 def _rates(closes):

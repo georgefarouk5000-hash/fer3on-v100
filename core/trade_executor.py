@@ -42,6 +42,7 @@ from core.settings import (
     ENABLE_CROSS_STRATEGY_HEDGE,
     MAX_CROSS_STRATEGY_HEDGES,
     TRADE_EXECUTOR_LOG_PATH,
+    SMC_MAGIC,
 )
 from core.test_mode_manager import register_trade as register_test_mode_trade
 from core.trade_logger import log_trade as persist_trade_log
@@ -151,6 +152,189 @@ def get_filled_volume(result, fallback=0.0):
     return 0.0
 
 
+def submit_pending_smc_order(request, *, decision_id, signal):
+    """Submit one validated SMC limit order without treating it as a fill."""
+    if not MT5_AVAILABLE or mt5 is None:
+        return {"retcode": -20, "comment": "MT5_UNAVAILABLE"}
+    if not isinstance(request, dict):
+        return {"retcode": -20, "comment": "INVALID_PENDING_REQUEST"}
+    try:
+        expiration = int(request.get("expiration") or 0)
+    except (TypeError, ValueError, OverflowError):
+        expiration = 0
+    if (
+        str(request.get("symbol") or "") == ""
+        or request.get("magic") != SMC_MAGIC
+        or request.get("action") != mt5.TRADE_ACTION_PENDING
+        or request.get("type_time") != mt5.ORDER_TIME_SPECIFIED
+        or expiration <= int(datetime.now(timezone.utc).timestamp())
+    ):
+        return {"retcode": -20, "comment": "INVALID_PENDING_REQUEST"}
+
+    expected_type = (
+        mt5.ORDER_TYPE_BUY_LIMIT if signal == "BUY"
+        else mt5.ORDER_TYPE_SELL_LIMIT if signal == "SELL"
+        else None
+    )
+    if request.get("type") != expected_type:
+        return {"retcode": -20, "comment": "PENDING_ORDER_DIRECTION_MISMATCH"}
+
+    try:
+        entry = float(request.get("price") or 0)
+        stop = float(request.get("sl") or 0)
+        target = float(request.get("tp") or 0)
+        volume = float(request.get("volume") or 0)
+        tick = mt5.symbol_info_tick(request["symbol"])
+        positions = mt5.positions_get(symbol=request["symbol"])
+        orders = mt5.orders_get(symbol=request["symbol"])
+    except Exception as exc:
+        print(f"🛑 SMC_PENDING_PREFLIGHT_FAILED | {type(exc).__name__}: {exc}")
+        return {"retcode": -20, "comment": "PENDING_PREFLIGHT_FAILED"}
+    if tick is None or positions is None or orders is None:
+        return {"retcode": -20, "comment": "PENDING_PREFLIGHT_UNAVAILABLE"}
+    if positions or orders:
+        return {"retcode": -20, "comment": "SYMBOL_ALREADY_HAS_POSITION_OR_ORDER"}
+    if not all(
+        math.isfinite(value) and value > 0
+        for value in (volume, entry, stop, target)
+    ):
+        return {"retcode": -20, "comment": "INVALID_PENDING_PRICE_OR_VOLUME"}
+    if signal == "BUY":
+        prices_valid = stop < entry < target and entry < float(tick.ask)
+    else:
+        prices_valid = target < entry < stop and entry > float(tick.bid)
+    if not prices_valid:
+        return {"retcode": -20, "comment": "PENDING_PRICE_NO_LONGER_VALID"}
+
+    try:
+        check = mt5.order_check(dict(request))
+    except Exception as exc:
+        print(f"🛑 SMC_PENDING_ORDER_CHECK_FAILED | {type(exc).__name__}: {exc}")
+        return {"retcode": -20, "comment": "PENDING_ORDER_CHECK_FAILED"}
+    if check is None:
+        return {"retcode": -20, "comment": "PENDING_ORDER_CHECK_UNAVAILABLE"}
+    check_retcode = getattr(check, "retcode", None)
+    if check_retcode not in (0, getattr(mt5, "TRADE_RETCODE_DONE", 10009)):
+        return {
+            "retcode": check_retcode,
+            "comment": str(getattr(check, "comment", "") or "PENDING_ORDER_CHECK_REJECTED"),
+        }
+
+    from core.trade_event_ledger import append_trade_event
+
+    append_trade_event(
+        "ORDER_SEND_ATTEMPT",
+        decision_id,
+        symbol=request["symbol"],
+        strategy="SMC",
+        order_kind="LIMIT",
+        signal=signal,
+        volume=volume,
+        price=entry,
+        stop_loss=stop,
+        take_profit=target,
+        expiration=request["expiration"],
+    )
+    try:
+        result = mt5.order_send(dict(request))
+    except Exception as exc:
+        print(f"🛑 SMC_PENDING_ORDER_SEND_FAILED | {type(exc).__name__}: {exc}")
+        return {"retcode": -20, "comment": "PENDING_ORDER_SEND_FAILED"}
+    if result is None:
+        return {"retcode": -20, "comment": "PENDING_ORDER_SEND_UNAVAILABLE"}
+    retcode = getattr(result, "retcode", None)
+    if retcode != getattr(mt5, "TRADE_RETCODE_PLACED", 10008):
+        return {
+            "retcode": retcode,
+            "comment": str(getattr(result, "comment", "") or "PENDING_ORDER_REJECTED"),
+            "order": getattr(result, "order", None),
+        }
+    return {
+        "retcode": retcode,
+        "comment": str(getattr(result, "comment", "") or "PENDING_ORDER_PLACED"),
+        "order": getattr(result, "order", None),
+        "deal": getattr(result, "deal", None),
+        "price": entry,
+        "volume": volume,
+    }
+
+
+def cancel_invalidated_smc_pending_orders(symbol, tick):
+    """Cancel SMC limit orders once price has reached their protective levels."""
+    if not MT5_AVAILABLE or mt5 is None:
+        return {"ok": False, "reason": "MT5_UNAVAILABLE"}
+    try:
+        orders = mt5.orders_get(symbol=symbol)
+    except Exception as exc:
+        print(f"🛑 SMC_PENDING_QUERY_FAILED | {type(exc).__name__}: {exc}")
+        return {"ok": False, "reason": "PENDING_QUERY_FAILED"}
+    if orders is None:
+        from core.mt5_compat import mt5_last_error_text
+
+        return {
+            "ok": False,
+            "reason": f"PENDING_QUERY_UNAVAILABLE:{mt5_last_error_text()}",
+        }
+    smc_orders = [
+        order for order in orders
+        if int(getattr(order, "magic", 0) or 0) == SMC_MAGIC
+        and getattr(order, "type", None) in (
+            mt5.ORDER_TYPE_BUY_LIMIT,
+            mt5.ORDER_TYPE_SELL_LIMIT,
+        )
+    ]
+    if not smc_orders:
+        return {"ok": True, "cancelled": 0}
+    if tick is None:
+        return {"ok": False, "reason": "PENDING_INVALIDATION_TICK_UNAVAILABLE"}
+
+    cancelled = 0
+    for order in smc_orders:
+        stop = float(getattr(order, "sl", 0) or 0)
+        target = float(getattr(order, "tp", 0) or 0)
+        if getattr(order, "type", None) == mt5.ORDER_TYPE_BUY_LIMIT:
+            invalidated = float(tick.bid) <= stop or float(tick.ask) >= target
+        else:
+            invalidated = float(tick.ask) >= stop or float(tick.bid) <= target
+        if not invalidated:
+            continue
+        ticket = int(getattr(order, "ticket", 0) or 0)
+        if ticket <= 0:
+            return {"ok": False, "reason": "PENDING_TICKET_UNAVAILABLE"}
+        try:
+            result = mt5.order_send({
+                "action": mt5.TRADE_ACTION_REMOVE,
+                "order": ticket,
+                "symbol": symbol,
+            })
+        except Exception as exc:
+            print(f"🛑 SMC_PENDING_CANCEL_FAILED | {type(exc).__name__}: {exc}")
+            return {"ok": False, "reason": "PENDING_CANCEL_FAILED"}
+        if result is None or getattr(result, "retcode", None) != mt5.TRADE_RETCODE_DONE:
+            return {"ok": False, "reason": "PENDING_CANCEL_REJECTED"}
+        cancelled += 1
+        try:
+            from core.trade_event_ledger import append_trade_event
+
+            append_trade_event(
+                "PENDING_ORDER_CANCELLED",
+                f"smc-pending-{ticket}",
+                symbol=symbol,
+                strategy="SMC",
+                order_ticket=ticket,
+                reason="PROTECTIVE_LEVEL_REACHED_BEFORE_FILL",
+            )
+        except OSError as exc:
+            _log_executor_exception(
+                "PENDING_ORDER_CANCEL_LEDGER_FAILED",
+                exc,
+                symbol=symbol,
+                order_ticket=ticket,
+            )
+            print(f"🚨 PENDING_ORDER_CANCEL_LEDGER_FAILED: {exc}")
+    return {"ok": True, "cancelled": cancelled}
+
+
 # =========================================
 # UNSUPPORTED FILLING DETECTOR  (من V2.2 INVALID — P2-A)
 # =========================================
@@ -241,8 +425,6 @@ def _enforce_min_stop_distance(
     if sl_dist is None or float(sl_dist or 0) <= 0:
         print(f'🛑 HIGH_FIX_6: Invalid SL distance sl_dist={sl_dist}, using floor={floor}')
         return floor
-    if preserve_structural_distance:
-        return float(sl_dist)
     enforced = max(float(sl_dist), floor)
     # FER3ON FINAL [SLTP-2]: cap the adaptive stop for this account size —
     # see settings.py MAX_SL_DISTANCE_DOLLARS for the full reasoning
@@ -372,6 +554,155 @@ def _cap_retry_growth(growth, sl_dist_raw, sl_cap=None):
         return 1.0
 
 
+def _cap_request_volume_to_trade_risk(request, symbol, fallback_price=None):
+    """Cap the submitted volume against its actual entry/SL and live balance."""
+    from core.risk_limits import (
+        max_lot_for_trade_risk,
+        total_open_risk_limit_usd,
+        trade_risk_limit_usd,
+    )
+    from core.settings import MIN_LOT
+
+    info = mt5.symbol_info(symbol)
+    account = mt5.account_info()
+    if info is None:
+        return False, "TRADE_RISK_SYMBOL_INFO_UNAVAILABLE"
+    if account is None:
+        return False, "TRADE_RISK_ACCOUNT_INFO_UNAVAILABLE"
+
+    entry_price = float(request.get("price") or fallback_price or 0.0)
+    stop_price = float(request.get("sl") or 0.0)
+    balance = float(getattr(account, "balance", 0.0) or 0.0)
+    tick_value = float(getattr(info, "trade_tick_value", 0.0) or 0.0)
+    point = float(getattr(info, "point", 0.0) or 0.0)
+    tick_size = float(getattr(info, "trade_tick_size", 0.0) or point)
+    volume_step = float(getattr(info, "volume_step", 0.0) or MIN_LOT)
+    min_volume = float(getattr(info, "volume_min", 0.0) or MIN_LOT)
+    volume = float(request.get("volume") or 0.0)
+    if entry_price <= 0 or stop_price <= 0 or volume <= 0:
+        return False, "TRADE_RISK_ORDER_FIELDS_INVALID"
+    if balance <= 0 or tick_value <= 0 or tick_size <= 0 or volume_step <= 0:
+        return False, "TRADE_RISK_BROKER_VALUES_INVALID"
+
+    try:
+        from core.daily_loss_guard import get_daily_loss_status
+
+        daily_status = get_daily_loss_status(symbol=symbol)
+        positions = mt5.positions_get()
+        orders = mt5.orders_get()
+    except Exception as exc:
+        return False, f"TRADE_RISK_PORTFOLIO_STATE_UNAVAILABLE:{type(exc).__name__}"
+    if positions is None or orders is None:
+        return False, "TRADE_RISK_PORTFOLIO_STATE_UNAVAILABLE"
+
+    additional_open_risk = 0.0
+    for position in positions:
+        position_symbol = str(getattr(position, "symbol", "") or "")
+        position_info = mt5.symbol_info(position_symbol)
+        position_sl = float(getattr(position, "sl", 0.0) or 0.0)
+        current_price = float(getattr(position, "price_current", 0.0) or 0.0)
+        position_volume = float(getattr(position, "volume", 0.0) or 0.0)
+        if position_info is None or position_sl <= 0 or current_price <= 0 or position_volume <= 0:
+            return False, "TRADE_RISK_OPEN_POSITION_UNPROTECTED"
+        position_tick_size = float(
+            getattr(position_info, "trade_tick_size", 0.0)
+            or getattr(position_info, "point", 0.0)
+            or 0.0
+        )
+        position_tick_value = float(getattr(position_info, "trade_tick_value", 0.0) or 0.0)
+        if position_tick_size <= 0 or position_tick_value <= 0:
+            return False, "TRADE_RISK_OPEN_POSITION_SYMBOL_INFO_INVALID"
+        position_type = getattr(position, "type", None)
+        if position_type == getattr(mt5, "POSITION_TYPE_BUY", 0):
+            adverse_distance = max(0.0, current_price - position_sl)
+        elif position_type == getattr(mt5, "POSITION_TYPE_SELL", 1):
+            adverse_distance = max(0.0, position_sl - current_price)
+        else:
+            return False, "TRADE_RISK_OPEN_POSITION_TYPE_INVALID"
+        additional_open_risk += (
+            adverse_distance / position_tick_size * position_tick_value * position_volume
+        )
+
+    buy_order_types = {
+        getattr(mt5, name)
+        for name in (
+            "ORDER_TYPE_BUY_LIMIT",
+            "ORDER_TYPE_BUY_STOP",
+            "ORDER_TYPE_BUY_STOP_LIMIT",
+        )
+        if hasattr(mt5, name)
+    }
+    sell_order_types = {
+        getattr(mt5, name)
+        for name in (
+            "ORDER_TYPE_SELL_LIMIT",
+            "ORDER_TYPE_SELL_STOP",
+            "ORDER_TYPE_SELL_STOP_LIMIT",
+        )
+        if hasattr(mt5, name)
+    }
+    for pending_order in orders:
+        order_symbol = str(getattr(pending_order, "symbol", "") or "")
+        order_info = mt5.symbol_info(order_symbol)
+        order_sl = float(getattr(pending_order, "sl", 0.0) or 0.0)
+        order_price = float(getattr(pending_order, "price_open", 0.0) or 0.0)
+        order_volume = float(
+            getattr(pending_order, "volume_current", 0.0)
+            or getattr(pending_order, "volume_initial", 0.0)
+            or 0.0
+        )
+        if order_info is None or order_sl <= 0 or order_price <= 0 or order_volume <= 0:
+            return False, "TRADE_RISK_PENDING_ORDER_UNPROTECTED"
+        order_tick_size = float(
+            getattr(order_info, "trade_tick_size", 0.0)
+            or getattr(order_info, "point", 0.0)
+            or 0.0
+        )
+        order_tick_value = float(getattr(order_info, "trade_tick_value", 0.0) or 0.0)
+        if order_tick_size <= 0 or order_tick_value <= 0:
+            return False, "TRADE_RISK_PENDING_ORDER_SYMBOL_INFO_INVALID"
+        order_type = getattr(pending_order, "type", None)
+        if order_type in buy_order_types:
+            adverse_distance = max(0.0, order_price - order_sl)
+        elif order_type in sell_order_types:
+            adverse_distance = max(0.0, order_sl - order_price)
+        else:
+            return False, "TRADE_RISK_PENDING_ORDER_TYPE_INVALID"
+        additional_open_risk += (
+            adverse_distance / order_tick_size * order_tick_value * order_volume
+        )
+
+    daily_loss_limit = total_open_risk_limit_usd(
+        float(daily_status["day_start_balance"])
+    )
+    daily_loss = float(daily_status["daily_loss"])
+    risk_budget = daily_loss_limit - daily_loss - additional_open_risk
+    if risk_budget <= 0:
+        return False, "TRADE_RISK_TOTAL_OPEN_BUDGET_EXHAUSTED"
+
+    max_volume = max_lot_for_trade_risk(
+        balance=balance,
+        stop_distance=abs(entry_price - stop_price),
+        tick_value=tick_value,
+        tick_size=tick_size,
+        volume_step=volume_step,
+        risk_budget_usd=risk_budget,
+    )
+    if max_volume < min_volume:
+        return False, "TRADE_RISK_LIMIT_BELOW_MIN_LOT"
+
+    if volume > max_volume:
+        request["volume"] = max_volume
+        print(
+            f"🛡 TRADE_RISK_VOLUME_CAPPED | {symbol}"
+            f" | volume={volume:.4f}->{max_volume:.4f}"
+            f" | stop=${abs(entry_price - stop_price):.2f}"
+            f" | limit=${trade_risk_limit_usd(balance):.2f}"
+            f" | open_budget=${risk_budget:.2f}"
+        )
+    return True, "OK"
+
+
 def _send_order_with_stops_retry(
     request,
     symbol,
@@ -427,6 +758,14 @@ def _send_order_with_stops_retry(
             else:  # BUY
                 retry_request['sl'] = round(price - current_sl_dist, 5)
                 retry_request['tp'] = round(price + current_tp_dist, 5)
+
+        risk_allowed, risk_reason = _cap_request_volume_to_trade_risk(
+            retry_request, symbol, fallback_price=price
+        )
+        if not risk_allowed:
+            print(f"🛑 {risk_reason} | order not sent")
+            return {"retcode": -9, "comment": risk_reason}, current_sl_dist, current_tp_dist
+        request["volume"] = retry_request["volume"]
 
         # Inner filling-mode fallback loop (pre-existing — different rejection class)
         result = None
@@ -729,11 +1068,11 @@ def execute_trade(
         print(f'\xf0\x9f\x9a\xab KILL_SWITCH_CHECK_FAILED (fail-closed, blocking trade): {_ks_exc}')
         return {'retcode': -1, 'comment': _reason}
 
-    from core.demo_execution import demo_execution_status
-    _demo_allowed, _demo_reason = demo_execution_status()
-    if not _demo_allowed:
-        print(f'🛑 ORDER_BLOCKED | {_demo_reason}')
-        return {'retcode': -20, 'comment': _demo_reason}
+    from core.trading_execution import trading_execution_status
+    _trading_allowed, _trading_reason = trading_execution_status()
+    if not _trading_allowed:
+        print(f'🛑 ORDER_BLOCKED | {_trading_reason}')
+        return {'retcode': -20, 'comment': _trading_reason}
 
     for k, v in request.items():
         print(f'{k}: {v}')
@@ -906,6 +1245,10 @@ def execute_trade(
         _log_executor_exception('V9_READINESS_BRIDGE_FAILED', exc, strategy=_strat_key)
         print(f'⚠️ V9_READINESS_BRIDGE_FAILED (non-fatal, lot unchanged): {exc}')
 
+    if not MT5_AVAILABLE or mt5 is None:
+        print('⚠️ LIVE EXECUTION BLOCKED | MT5 unavailable')
+        return None
+
     # Final volume boundary after all quant/V7/regime/readiness adjustments.
     # No downstream multiplier may exceed the configured account ceiling.
     try:
@@ -915,6 +1258,12 @@ def execute_trade(
         request['volume'] = min(
             float(MAX_LOT), max(0.0, float(request.get('volume', lot) or 0.0))
         )
+        risk_allowed, risk_reason = _cap_request_volume_to_trade_risk(
+            request, str(request.get("symbol") or symbol), fallback_price=price
+        )
+        if not risk_allowed:
+            print(f'🛑 {risk_reason} | order not sent')
+            return {'retcode': -9, 'comment': risk_reason}
         lot = request['volume']
         if lot <= 0:
             return {'retcode': -9, 'comment': 'FINAL_LOT_INVALID'}
@@ -928,10 +1277,6 @@ def execute_trade(
             request['type_filling'] = mt5.ORDER_FILLING_IOC
         except Exception:
             pass
-
-    if not MT5_AVAILABLE or mt5 is None:
-        print('⚠️ LIVE EXECUTION BLOCKED | MT5 unavailable')
-        return None
 
     # =========================================
     # STEP 1: حقن magic الصح + comment في الطلب (مركزي لكل الاستراتيجيات)
@@ -955,6 +1300,10 @@ def execute_trade(
     try:
         symbol = request.get("symbol")
         current_type = request.get("type")
+        if current_type == mt5.ORDER_TYPE_BUY_LIMIT:
+            current_type = mt5.ORDER_TYPE_BUY
+        elif current_type == mt5.ORDER_TYPE_SELL_LIMIT:
+            current_type = mt5.ORDER_TYPE_SELL
         hedge_blocked, opposite_count = _check_hedge_policy(
             mt5, symbol, current_type, strategy
         )
@@ -1088,7 +1437,10 @@ def execute_trade(
     # core/trailing_stop.py already does with the same value.
     print(f'💵 SL/TP DISTANCE (raw price units) | sl_dist=${sl_dist:.2f} tp_dist=${tp_dist:.2f}')
     if price > 0:
-        if str(request.get('type')).startswith('1'):  # SELL
+        if request.get('type') in (
+            mt5.ORDER_TYPE_SELL,
+            mt5.ORDER_TYPE_SELL_LIMIT,
+        ):
             request['sl'] = round(price + sl_dist, 5)
             request['tp'] = round(price - tp_dist, 5)
         else:  # BUY
@@ -1109,19 +1461,26 @@ def execute_trade(
     _eq_requested_price = price
     _eq_symbol = symbol
 
-    result, sl_dist, tp_dist = _send_order_with_stops_retry(
-        request,
-        symbol,
-        point,
-        sl_dist,
-        tp_dist,
-        price,
-        signal,
-        sl_cap=final["sl_cap"],
-        decision_id=decision_id,
-        strategy=_strat_key,
-        preserve_structural_stop=preserve_structural_stop,
-    )
+    if request.get("action") == mt5.TRADE_ACTION_PENDING:
+        result = submit_pending_smc_order(
+            request,
+            decision_id=decision_id,
+            signal=signal,
+        )
+    else:
+        result, sl_dist, tp_dist = _send_order_with_stops_retry(
+            request,
+            symbol,
+            point,
+            sl_dist,
+            tp_dist,
+            price,
+            signal,
+            sl_cap=final["sl_cap"],
+            decision_id=decision_id,
+            strategy=_strat_key,
+            preserve_structural_stop=preserve_structural_stop,
+        )
 
     try:
         append_trade_event(
@@ -1129,12 +1488,36 @@ def execute_trade(
             decision_id,
             symbol=symbol,
             strategy=_strat_key,
-            retcode=getattr(result, "retcode", None),
-            comment=getattr(result, "comment", None),
-            order_ticket=getattr(result, "order", None),
-            deal_ticket=getattr(result, "deal", None),
-            fill_price=getattr(result, "price", None),
-            fill_volume=getattr(result, "volume", None),
+            retcode=(
+                result.get("retcode")
+                if isinstance(result, dict)
+                else getattr(result, "retcode", None)
+            ),
+            comment=(
+                result.get("comment")
+                if isinstance(result, dict)
+                else getattr(result, "comment", None)
+            ),
+            order_ticket=(
+                result.get("order")
+                if isinstance(result, dict)
+                else getattr(result, "order", None)
+            ),
+            deal_ticket=(
+                result.get("deal")
+                if isinstance(result, dict)
+                else getattr(result, "deal", None)
+            ),
+            fill_price=(
+                result.get("price")
+                if isinstance(result, dict)
+                else getattr(result, "price", None)
+            ),
+            fill_volume=(
+                result.get("volume")
+                if isinstance(result, dict)
+                else getattr(result, "volume", None)
+            ),
         )
     except OSError as ledger_error:
         _log_executor_exception(
@@ -1156,17 +1539,31 @@ def execute_trade(
     # than the original if a retry was needed) — keeps downstream logging
     # accurate. Same raw-price-unit fix as above.
     if price > 0:
-        if str(request.get('type')).startswith('1'):  # SELL
+        if request.get('type') in (
+            mt5.ORDER_TYPE_SELL,
+            mt5.ORDER_TYPE_SELL_LIMIT,
+        ):
             request['sl'] = round(price + sl_dist, 5)
             request['tp'] = round(price - tp_dist, 5)
         else:  # BUY
             request['sl'] = round(price - sl_dist, 5)
             request['tp'] = round(price + tp_dist, 5)
 
-    if result.retcode != mt5.TRADE_RETCODE_DONE:
+    result_retcode = (
+        result.get("retcode")
+        if isinstance(result, dict)
+        else getattr(result, "retcode", None)
+    )
+    if (
+        request.get("action") == mt5.TRADE_ACTION_PENDING
+        and result_retcode == getattr(mt5, "TRADE_RETCODE_PLACED", 10008)
+    ):
+        return result
+
+    if result_retcode != mt5.TRADE_RETCODE_DONE:
         print(
             f'❌ EXECUTION FAILED'
-            f' | retcode={result.retcode}'
+            f' | retcode={result_retcode}'
         )
         # §3.3 Execution Quality Engine — record the rejection. Pure
         # observability: wrapped so a logging failure can never turn a

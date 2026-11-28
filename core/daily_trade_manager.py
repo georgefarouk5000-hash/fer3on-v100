@@ -1,5 +1,5 @@
-from core.demo_execution import demo_execution_status
-from core.mt5_compat import MT5_AVAILABLE, mt5
+from core.trading_execution import trading_execution_status
+from core.mt5_compat import MT5_AVAILABLE, mt5, mt5_last_error_text
 from core.trade_identity import strategy_from_magic
 
 
@@ -19,7 +19,10 @@ def manage_daily_positions(symbol):
 
     positions = mt5.positions_get(symbol=symbol)
     if positions is None:
-        print("[DAILY_POSITION_MANAGER] Position state unavailable; no updates made")
+        print(
+            "[DAILY_POSITION_MANAGER] Position state unavailable; no updates made"
+            f" | mt5_last_error={mt5_last_error_text()}"
+        )
         return
 
     daily_positions = [position for position in positions if _is_daily_position(position)]
@@ -47,7 +50,7 @@ def manage_daily_positions(symbol):
         int(getattr(symbol_info, "trade_stops_level", 0) or 0),
     ) * point
     closed_candle = rates[-2]
-    allowed, reason = demo_execution_status()
+    allowed, reason = trading_execution_status()
     if not allowed:
         print(f"🛑 DAILY_POSITION_ORDER_BLOCKED | {reason}")
         return
