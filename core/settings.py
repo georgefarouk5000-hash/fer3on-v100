@@ -671,6 +671,13 @@ DEMO_TRADING_ENABLED = os.getenv('FER3ON_DEMO_TRADING_ENABLED', 'False').lower()
 TSM_RUNTIME_ENABLED = os.getenv('FER3ON_TSM_ENABLED', 'True').lower() in ('true', '1', 'yes')
 SHADOW_RUN_MAX_CYCLES = max(0, int(os.getenv('FER3ON_SHADOW_MAX_CYCLES', '0') or 0))
 
+# USER-APPROVED STRATEGY FREEZE
+STRATEGY_POLICY_LOCKED = True
+STRATEGY_CHANGE_APPROVAL_REQUIRED = True
+STRATEGY_AUTO_MUTATION_ENABLED = False
+STRATEGY_CHANGE_APPROVAL_STATUS = "APPROVED_BY_USER_2026-11-28"
+STRATEGY_PROTECTED_VERSION = "FER3ON-FINAL-build1-MERGED-rearch-cert6"
+
 # =============================================================================
 # SELF OPTIMIZER + ADAPTIVE LEARNING
 # =============================================================================
