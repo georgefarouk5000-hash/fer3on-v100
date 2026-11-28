@@ -22,6 +22,7 @@ from core.trade_identity import resolve_trade_identity
 from core.settings import BUILD_ID
 from core.account_scope import get_cached_account_id
 from core.trade_event_ledger import append_trade_event
+from core.mt5_time import infer_mt5_utc_offset_seconds, mt5_timestamp_to_utc
 
 # =========================================
 # FILE
@@ -85,6 +86,10 @@ def _parse_entry_conditions(value):
     except (TypeError, ValueError):
         return []
     return [str(item) for item in parsed if str(item)] if isinstance(parsed, list) else []
+
+
+def _mt5_datetime_utc(value, offset_seconds):
+    return datetime.fromisoformat(mt5_timestamp_to_utc(value, offset_seconds))
 
 
 def _build_position_summaries(deals):
@@ -299,11 +304,22 @@ def shadow_reconcile_open_records(*, history_file: str = HISTORY_FILE,
         return result
 
 
-def sync_mt5_history():
+def sync_mt5_history(offset_seconds=None):
     if not MT5_AVAILABLE or mt5 is None:
         print("⚠️ MT5 unavailable — history sync skipped")
         return {"synced": 0, "history_rows": 0, "memory_rows": 0,
                 "adaptive_rows": 0, "close_events": []}
+
+    if offset_seconds is None:
+        try:
+            tick = mt5.symbol_info_tick(SYMBOL)
+        except Exception as error:
+            print(f"[MT5_TIME] could not infer history offset: {error}")
+            tick = None
+        offset_seconds = infer_mt5_utc_offset_seconds(tick)
+        if offset_seconds is None:
+            print("[MT5_TIME] history offset unavailable; using raw MT5 timestamps")
+            offset_seconds = 0
 
     try:
         history_sync_baseline = _load_history_sync_baseline()
@@ -473,8 +489,9 @@ def sync_mt5_history():
                 "entry_cost_complete": bool(summary_event.get("entry_cost_complete")),
                 "outcome": outcome,
                 "is_final_close": bool(summary_event.get("is_final_close")),
-                "timestamp": datetime.fromtimestamp(
-                    float(getattr(deal, "time", 0) or 0), tz=timezone.utc
+                "timestamp": _mt5_datetime_utc(
+                    float(getattr(deal, "time", 0) or 0),
+                    offset_seconds,
                 ).isoformat(),
                 "shadow_only": False,
             }
@@ -622,10 +639,10 @@ def sync_mt5_history():
                         print(
                             f"⚠️ SYNC_UNRESOLVED_RECORDED_AS_MANUAL | ticket={deal.ticket} "
                             f"magic={getattr(deal, 'magic', 0)} profit={deal.profit} "
-                            f"time={datetime.fromtimestamp(deal.time, tz=timezone.utc).isoformat()}"
+                            f"time={_mt5_datetime_utc(deal.time, offset_seconds).isoformat()}"
                         )
 
-                close_dt = datetime.fromtimestamp(deal.time, tz=timezone.utc)
+                close_dt = _mt5_datetime_utc(deal.time, offset_seconds)
                 close_ticket = int(getattr(deal, "position_id", None) or deal.ticket)
                 summary_event = close_summary_by_ticket.get(int(deal.ticket), {})
                 total_profit = float(
@@ -686,7 +703,7 @@ def sync_mt5_history():
                 )
                 open_time = position_summary.get("open_time")
                 trade_open_time = (
-                    datetime.fromtimestamp(open_time, tz=timezone.utc).isoformat()
+                    _mt5_datetime_utc(open_time, offset_seconds).isoformat()
                     if open_time is not None
                     else close_dt.isoformat()
                 )
@@ -861,7 +878,7 @@ def sync_mt5_history():
                         }
                         exit_time = position_summary.get("close_time")
                         final_close_time = (
-                            datetime.fromtimestamp(exit_time, tz=timezone.utc).isoformat()
+                            _mt5_datetime_utc(exit_time, offset_seconds).isoformat()
                             if exit_time is not None
                             else close_dt.isoformat()
                         )
