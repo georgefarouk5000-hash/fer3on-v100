@@ -74,14 +74,14 @@ BUILD_DEPLOYED_AT = '2026-08-19T15:41:47+00:00'
 # merge so this doesn't silently go stale a second time.
 
 # =============================================================================
-# ACCOUNT CONFIG — frozen single profile for a $200-$1000 real account
+# ACCOUNT CONFIG — frozen single profile for a $200-$1000 balance
 # =============================================================================
 # FER3ON FINAL — FROZEN PRODUCTION CONFIG (merge build, see
 # FER3ON_FINAL_CHANGELOG.md items [SETTINGS-1] and [SLTP-2]).
 #
 # The previous 3-tier account-size system (small/medium/large, auto-selected
 # from a guessed BASE_ACCOUNT_BALANCE) has been replaced with ONE explicit
-# profile, calibrated for a real balance in the $200-$1000 range as
+# profile, calibrated for a balance in the $200-$1000 range as
 # confirmed by the account owner. This removes the config-ambiguity danger
 # entirely rather than just capping it (see [SETTINGS-1] history below).
 #
@@ -90,76 +90,51 @@ BUILD_DEPLOYED_AT = '2026-08-19T15:41:47+00:00'
 # $1 per $1 of stop distance, with no way to size smaller. A realistic
 # ATR-based gold stop is commonly $1-3 — at MIN_LOT that alone is
 # $1-3 of risk, which is 15-45% of a $200 balance. No risk_percent setting
-# can fix this by itself; the stop distance itself must be bounded for an
-# account this size. MAX_SL_DISTANCE_DOLLARS below does that, and
+# can fix this by itself; conventional stop distance must be bounded for an
+# account this size. Structural stops preserve the swing level and rely on
+# actual-distance lot sizing, capped at MAX_TRADE_RISK_PERCENT.
+# MAX_SL_DISTANCE_DOLLARS below applies to conventional stops only, and
 # RISK_PER_TRADE_PERCENT is set to a realistic value given that bound,
 # rather than a textbook 0.5-1% that this lot granularity cannot actually
-# deliver. core/risk_manager.py::calculate_smart_lot's MIN_LOT_RISK_GUARD
-# is the final backstop that skips a trade outright if even the capped
-# stop would blow past a sane multiple of intended risk.
+# deliver.
 # =============================================================================
-_ACCOUNT_MODE = (os.getenv('ACCOUNT_MODE', 'DEMO') or 'DEMO').upper()
 _ACCOUNT_BALANCE_ENV = os.getenv('ACCOUNT_BALANCE_USD')
-_IS_REAL_MODE = _ACCOUNT_MODE in {'REAL', 'LIVE', 'LIVE_TRADING'}
 
 if _ACCOUNT_BALANCE_ENV is not None:
     BASE_ACCOUNT_BALANCE = max(1.0, float(_ACCOUNT_BALANCE_ENV))
-elif _IS_REAL_MODE:
-    # REAL mode with no explicit balance → fail SAFE to the low end of the
-    # confirmed $200-$1000 range rather than guessing higher.
+else:
+    # Use a conservative fallback until the connected MT5 balance is loaded.
     print(
-        '⚠️ ACCOUNT_MODE=REAL but ACCOUNT_BALANCE_USD is not set — '
-        'defaulting to $200 (the conservative low end of your range). '
-        'Set ACCOUNT_BALANCE_USD explicitly to your real balance.'
+        'ACCOUNT_BALANCE_USD is not set — defaulting to $200 until '
+        'the connected MT5 balance is loaded.'
     )
     BASE_ACCOUNT_BALANCE = 200.0
-else:
-    # DEMO default — no real capital at risk either way.
-    BASE_ACCOUNT_BALANCE = 1000.0
 
-RISK_PER_TRADE_PERCENT = 1.0      # staged recovery profile; keep live activation behind Demo/Shadow validation
-# FER3ON FINAL [EXPOSURE-3]: floor for any confidence/strategy-scaled
-# risk_percent derived from RISK_PER_TRADE_PERCENT below (main.py's
-# risk_multiplier scaling). Without a
-# floor tied to RISK_PER_TRADE_PERCENT, those independent scaling formulas
-# could (and did, before this fix) drift low enough that MIN_LOT's implied
-# risk always exceeded MIN_LOT_RISK_MULTIPLE_CAP, silently skipping every
-# single trade at the $200 end of the range. See FER3ON_FINAL_CHANGELOG.md
-# [EXPOSURE-3] for the full trace.
+RISK_PER_TRADE_PERCENT = 1.0      # Order eligibility is controlled separately from risk sizing.
+# Floor for the nominal sizing input; actual stop risk is capped separately
+# against MAX_TRADE_RISK_PERCENT using the broker's tick value and tick size.
 MIN_EFFECTIVE_RISK_PERCENT = 0.75
-MAX_DAILY_LOSS_USD = 100.0  # Fixed daily stop; independent of account balance.
-MAX_RISK_PER_DAY_PERCENT = MAX_DAILY_LOSS_USD / BASE_ACCOUNT_BALANCE * 100.0  # Legacy reporting alias only.
+MAX_TRADE_RISK_PERCENT = 10.0
+MAX_DAILY_LOSS_PERCENT = 25.0
+MAX_TOTAL_OPEN_RISK_PERCENT = 25.0
+# Compatibility value for consumers that cannot receive the live account
+# balance. Enforcement paths use core.risk_limits.daily_loss_limit_usd().
+MAX_DAILY_LOSS_USD = BASE_ACCOUNT_BALANCE * MAX_DAILY_LOSS_PERCENT / 100.0
+MAX_RISK_PER_DAY_PERCENT = MAX_DAILY_LOSS_PERCENT
 MAX_LOT = 0.08                   # staged recovery ceiling; still below the legacy 0.10 cap
 MIN_LOT = 0.01                   # broker floor for XAUUSD (1oz)
 MIN_SL_DISTANCE = 500.0          # last-resort floor ($5) — only used if ATR computation fails entirely
 BROKER_STOP_LEVEL_FALLBACK = 50  # ~$0.50 fallback when broker doesn't report trade_stops_level
-MAX_RISK_TOTAL = 1.5             # ceiling on risk_percent itself (calculate_smart_lot clamps to this)
+MAX_RISK_TOTAL = 1.5             # legacy ceiling for nominal sizing inputs, not total open exposure
 # Absolute ceilings — kept as a defensive backstop even though there is only
 # one profile now, so a future edit above can't silently exceed the FINAL
 # build's safety envelope (Action Plan #1, #4, #5).
 MAX_LOT = min(MAX_LOT, 0.10)
 MAX_RISK_PER_DAY_PERCENT = min(MAX_RISK_PER_DAY_PERCENT, 100.0)
 
-# =============================================================================
-# FER3ON FINAL — MIN-LOT RISK GUARD (new, build spec bonus fix [SLTP-2])
-# On a small account, the broker's MIN_LOT (0.01) can represent MORE dollar
-# risk than the intended risk_percent once multiplied by a realistic
-# ATR-based gold stop (e.g. 0.01 lot × $30 stop = $0.30 loss — 15% of a $200
-# balance, versus an intended 0.75%). core/risk_manager.py::calculate_smart_lot
-# now compares the risk actually implied by MIN_LOT against the intended
-# risk_amount; if it exceeds this multiple, the trade is SKIPPED instead of
-# silently opened at an oversized relative risk. Set to a high number
-# (e.g. 999) to disable and always force MIN_LOT as before.
-#
-# MAX_SL_DISTANCE_DOLLARS caps the adaptive engine's stop distance itself
-# (applied in core/trade_executor.py::_enforce_min_stop_distance) — without this, a volatile-
-# session ATR spike could produce a $100+ stop that MIN_LOT_RISK_MULTIPLE_CAP
-# would just skip forever; capping the stop directly keeps trades flowing
-# while keeping worst-case single-trade risk bounded at MIN_LOT. With the
-# conservative small-account profile used here, a slightly higher cap is
-# required so the system can still trade at 0.75% base risk without
-# rejecting every min-lot setup on a $200 account.
-# =============================================================================
+# MAX_SL_DISTANCE_DOLLARS applies only to non-structural stops. Structural
+# M15 stops remain at their invalidation level; volume is reduced as needed
+# to keep planned loss within MAX_TRADE_RISK_PERCENT.
 # =============================================================================
 # FER3ON-FIX-2026-08-19 [CAPITAL-PROTECTION-1] — strict small-account stop cap
 # Per the audit report: on balances < $500, a $30 stop at MIN_LOT = 15-45% of
@@ -181,8 +156,8 @@ if _MAX_SL_ENV is not None:
     MAX_SL_DISTANCE_DOLLARS = max(1.0, float(_MAX_SL_ENV))
 else:
     MAX_SL_DISTANCE_DOLLARS = 15 if BASE_ACCOUNT_BALANCE >= 500.0 else 15
-TOTAL_RISK_CAP = float(MAX_SL_DISTANCE_DOLLARS)
-MIN_LOT_RISK_MULTIPLE_CAP = 8.0 if BASE_ACCOUNT_BALANCE >= 500.0 else 5.0
+TOTAL_RISK_CAP = float(MAX_SL_DISTANCE_DOLLARS)  # Legacy compatibility alias.
+MIN_LOT_RISK_MULTIPLE_CAP = 8.0 if BASE_ACCOUNT_BALANCE >= 500.0 else 5.0  # Legacy; not enforced.
 
 # =============================================================================
 # FER3ON-FIX-2026-08-19 [QUALITY-INVERSION-1] — quality_score trust switch
@@ -233,11 +208,15 @@ MAX_OPEN_TRADES = 4
 MAX_OPEN_PER_STRATEGY = 1
 MAX_OPEN_SMC   = 1
 MAX_OPEN_DAILY = 1
+MAX_OPEN_IMPULSE_RETEST = 1
 MAX_OPEN_TSM = 1
+MAX_OPEN_FER3ON_PLUS4 = 1
 PER_STRATEGY_MAX_OPEN_LIMITS = {
     'SMC': MAX_OPEN_SMC,
     'DAILY': MAX_OPEN_DAILY,
+    'IMPULSE_RETEST': MAX_OPEN_IMPULSE_RETEST,
     'TSM': MAX_OPEN_TSM,
+    'FER3ON_PLUS4': MAX_OPEN_FER3ON_PLUS4,
 }
 MAX_OPEN_PER_SYMBOL_DIRECTION = 2
 MAX_SAME_DIRECTION_POSITIONS = MAX_OPEN_PER_SYMBOL_DIRECTION
@@ -254,7 +233,9 @@ MAX_CROSS_STRATEGY_HEDGES = MAX_OPEN_TRADES
 PER_STRATEGY_SOFT_POSITION_LIMITS = {
     'DAILY': 10,
     'SMC': 10,
+    'IMPULSE_RETEST': 10,
     'TSM': 10,
+    'FER3ON_PLUS4': 10,
 }
 
 # Compatibility alias: legacy config consumers expect a RISK_CONFIG dict, but
@@ -281,7 +262,10 @@ RISK_CONFIG = {
 
 DAILY_MAGIC = 2001
 SMC_MAGIC   = 4001
+IMPULSE_RETEST_MAGIC = 8001
 TSM_MAGIC = 9001
+LEGACY_BOS_MAGIC = 10001
+FER3ON_PLUS4_MAGIC = 10002
 # AUDIT FIX [RECOVERY_MAGIC/SURVIVAL_MAGIC]: RECOVERY and SURVIVAL had no
 # registered magic numbers even though core/recovery_engine.py,
 # core/survival_intelligence.py, core/meta_ai_orchestrator.py,
@@ -301,17 +285,12 @@ SURVIVAL_MAGIC = 7001
 # =============================================================================
 # BASE RISK PER STRATEGY (%) — adaptive sizing is set above based on account size
 # =============================================================================
-# FER3ON FINAL [EXPOSURE-3]: previously independent hardcoded values
-# (0.40-0.75%) with no connection to RISK_PER_TRADE_PERCENT above. On this
-# account's $200-$1000 range, that meant every one of these was too small
-# for core.risk_manager.calculate_smart_lot's MIN_LOT_RISK_GUARD ([SLTP-2])
-# to ever pass at $200 — the guard would skip trades, silently. Now anchored
-# to the same single source of truth and floored at MIN_EFFECTIVE_RISK_PERCENT.
-# See FER3ON_FINAL_CHANGELOG.md
-# [EXPOSURE-3].
+# Per-strategy nominal sizing inputs are anchored to RISK_PER_TRADE_PERCENT.
 BASE_RISK_DAILY = max(MIN_EFFECTIVE_RISK_PERCENT, RISK_PER_TRADE_PERCENT * 0.9)
 BASE_RISK_SMC   = max(MIN_EFFECTIVE_RISK_PERCENT, RISK_PER_TRADE_PERCENT * 1.0)
-BASE_RISK_TSM   = max(MIN_EFFECTIVE_RISK_PERCENT, RISK_PER_TRADE_PERCENT * 1.0)
+BASE_RISK_IMPULSE_RETEST = max(MIN_EFFECTIVE_RISK_PERCENT, RISK_PER_TRADE_PERCENT * 1.0)
+BASE_RISK_TSM = max(MIN_EFFECTIVE_RISK_PERCENT, RISK_PER_TRADE_PERCENT * 1.0)
+BASE_RISK_FER3ON_PLUS4 = max(MIN_EFFECTIVE_RISK_PERCENT, RISK_PER_TRADE_PERCENT * 1.0)
 MIN_TP_DISTANCE_MULT = 2.0    # RR = 1:2 كحد أدنى (TP ضعف SL)
 MIN_RR_RATIO_V3 = 2.0         # حد أدنى صارم لـ RR في V3-FIXED
 
@@ -347,7 +326,7 @@ SHADOW_COUNTERFACTUAL_QUARANTINE_PATH = _data_path("data/analytics/quarantine/re
 SHADOW_COUNTERFACTUAL_HORIZON_BARS  = 48    # شموع المتابعة قبل اعتبار النتيجة TIMEOUT
 SHADOW_COUNTERFACTUAL_MIN_SAMPLES   = 100   # الحد الأدنى قبل استخلاص أي استنتاج إحصائي
 # Consolidated shadow review: preliminary review at 100 outcomes, final
-# promote-to-demo-or-remove decision at 200, with no automatic activation.
+# promotion-or-removal decision at 200, with no automatic activation.
 SHADOW_SYSTEM_REVIEW_INITIAL_SAMPLES = 100
 SHADOW_SYSTEM_REVIEW_DECISION_SAMPLES = 200
 SHADOW_SYSTEM_REPORT_JSON_PATH = _data_path("data/analytics/shadow_system_review.json")
@@ -358,33 +337,32 @@ RESOLVER_HISTORY_BARS               = 5000  # M5 history for multi-day pending r
 TRADE_EXECUTOR_LOG_PATH             = _data_path("data/logs/trade_executor.jsonl")
 
 # =============================================================================
-# FER3ON — PHASE 2 | ENTRY CONTROLLER + STRUCTURAL SL (Demo)
+# FER3ON — PHASE 2 | ENTRY CONTROLLER + STRUCTURAL SL
 # =============================================================================
 # Instead of entering at market the moment a signal fires, the controller
 # plans a pullback LIMIT entry and a STRUCTURE-anchored SL (beyond the
-# opposing swing + ATR buffer), hard-capped per strategy. Default mode is
+# opposing swing + ATR buffer), without an application price cap. Default mode is
 # ADVISORY: plans are computed and logged, live orders are NOT changed until
-# PHASE2_ENTRY_CONTROLLER_LIVE_ENABLED is explicitly switched on for Demo.
+# PHASE2_ENTRY_CONTROLLER_LIVE_ENABLED is explicitly switched on.
 PHASE2_ENTRY_CONTROLLER_ENABLED        = True
-PHASE2_ENTRY_CONTROLLER_LIVE_ENABLED   = False  # advisory/log-only حتى مراجعة الديمو
+PHASE2_ENTRY_CONTROLLER_LIVE_ENABLED   = False  # advisory/log-only pending validation
 PHASE2_ENTRY_CONTROLLER_LOG_PATH       = "data/analytics/entry_controller/entry_plans_2026-09-01-clean.jsonl"
 PHASE2_ENTRY_CONTROLLER_QUARANTINE_PATH = "data/analytics/quarantine/entry_plans_invalid_2026-09-01-clean.jsonl"
 PULLBACK_DEPTH_ATR                     = 0.5    # عمق الارتداد لأمر الـ LIMIT = 0.5 × ATR
 ENTRY_TTL_BARS                         = 6      # صلاحية أمر الارتداد قبل الإلغاء
-STRUCTURAL_SL_ATR_BUFFER               = 0.3    # بفر خلف القاع/القمة البنيوية
-STRUCTURAL_SL_CAP_DOLLARS              = 15.0
+STRUCTURAL_SL_ATR_BUFFER               = 0.1    # buffer beyond the M15 swing
 PROACTIVE_OPPORTUNITY_SCAN_ENABLED     = True
 PROACTIVE_OPPORTUNITY_SCAN_INTERVAL    = 5      # shadow scan every N heartbeats
 
 # =============================================================================
-# FER3ON — PHASE 3 | EXIT MANAGER (independent TP ladder + trailing + time exit, Demo)
+# FER3ON — PHASE 3 | EXIT MANAGER (independent TP ladder + trailing + time exit)
 # =============================================================================
 # TP is derived from its own RR ladder (independent of how SL was built),
 # exits are staged (partial closes), SL moves to breakeven after TP1 and
 # trails by ATR after TP2, and a stale trade is closed after TIME_EXIT_BARS.
 # Advisory/log-only until PHASE3_EXIT_MANAGER_LIVE_ENABLED is switched on.
 PHASE3_EXIT_MANAGER_ENABLED            = True
-PHASE3_EXIT_MANAGER_LIVE_ENABLED       = False  # advisory/log-only حتى مراجعة الديمو
+PHASE3_EXIT_MANAGER_LIVE_ENABLED       = False  # advisory/log-only pending validation
 PHASE3_EXIT_MANAGER_LOG_PATH           = "data/analytics/exit_manager/exit_actions.jsonl"
 TP_LADDER_RR                           = (1.2, 2.5, 4.0)   # fallback aligned with MULTI_TP_PROFILE
 TP_LADDER_FRACTIONS                    = (0.5, 0.3, 0.2)   # نسب الإغلاق الجزئي لكل مستوى
@@ -548,18 +526,6 @@ NY_START     = 13
 NY_END       = 17
 
 # =============================================================================
-# FER3ON FINAL — LONDON OPEN VOLATILE WINDOW (Hard Entry Block)
-# Ported from V3.7 (core/settings.py:274-276) per build spec Merge item #2 —
-# V3.7 documented 33% WR / -$178 on 36 trades during 08:00-10:00 UTC London
-# open. Blocks ALL strategies during this window before any other snapshot
-# work runs (see main.py:_build_live_snapshot — FER3ON_FINAL_CHANGELOG.md
-# item [MAIN-1]).
-# =============================================================================
-LONDON_VOLATILE_BLOCK_ENABLED = True
-LONDON_VOLATILE_START = 8   # 08:00 UTC (inclusive)
-LONDON_VOLATILE_END   = 9   # 09:00 UTC (exclusive) — practical compromise: still hard-blocks the worst of London, but avoids the full 10:00 suppression window.
-
-# =============================================================================
 # KILL-SWITCH CONFIGURATION (Strategy Kill-Switch Policy) [FER3ON-2026-08-31]
 # Single source of truth for all kill-switch thresholds and behavior.
 # All values must be read directly here by core/strategy_kill_switch.py.
@@ -667,9 +633,42 @@ BACKUP_DIR    = 'data/backups'
 import os
 ALLOW_LIVE_TRADING = os.getenv('ALLOW_LIVE_TRADING', 'False').lower() in ('true', '1', 'yes')
 SHADOW_ONLY_RUNTIME = os.getenv('FER3ON_SHADOW_ONLY', 'False').lower() in ('true', '1', 'yes')
-DEMO_TRADING_ENABLED = os.getenv('FER3ON_DEMO_TRADING_ENABLED', 'False').lower() in ('true', '1', 'yes')
-TSM_RUNTIME_ENABLED = os.getenv('FER3ON_TSM_ENABLED', 'True').lower() in ('true', '1', 'yes')
+TRADING_ENABLED = os.getenv(
+    'FER3ON_TRADING_ENABLED', 'False'
+).lower() in ('true', '1', 'yes')
+IMPULSE_RETEST_RUNTIME_ENABLED = os.getenv(
+    'FER3ON_IMPULSE_RETEST_ENABLED', 'True'
+).lower() in ('true', '1', 'yes')
+# TSM has its own live path; FER3ON_TSM_ENABLED=False disables it explicitly.
+TSM_RUNTIME_ENABLED = os.getenv(
+    'FER3ON_TSM_ENABLED', 'True'
+).lower() in ('true', '1', 'yes')
+FER3ON_PLUS4_RUNTIME_ENABLED = os.getenv(
+    'FER3ON_PLUS4_ENABLED', 'True'
+).lower() in ('true', '1', 'yes')
+SMC_RUNTIME_ENABLED = os.getenv(
+    'FER3ON_SMC_ENABLED', 'True'
+).lower() in ('true', '1', 'yes')
+SMC_LIMIT_ORDER_EXPIRY_SECONDS = 15 * 60
 SHADOW_RUN_MAX_CYCLES = max(0, int(os.getenv('FER3ON_SHADOW_MAX_CYCLES', '0') or 0))
+
+# =============================================================================
+# HUMAN-LOCKED STRATEGY POLICY
+# =============================================================================
+# المسار الحالي مُرضٍ للمستخدم ولا يجوز لأي نظام تحسين أو معايرة أو شادو
+# تغيير شروطه تلقائيًا. القيد يتطلب موافقة المستخدم الشخصية قبل أي تعديل.
+STRATEGY_POLICY_LOCKED = True
+STRATEGY_CHANGE_APPROVAL_REQUIRED = True
+STRATEGY_AUTO_MUTATION_ENABLED = False
+STRATEGY_CHANGE_APPROVAL_STATUS = "APPROVED_BY_USER_2026-11-28"
+STRATEGY_PROTECTED_VERSION = "FER3ON-FINAL-build1-MERGED-rearch-cert6"
+STRATEGY_PROTECTED_NAMES = (
+    "DAILY",
+    "IMPULSE_RETEST",
+    "SMC",
+    "TSM",
+    "FER3ON_PLUS4",
+)
 
 # =============================================================================
 # SELF OPTIMIZER + ADAPTIVE LEARNING
@@ -839,7 +838,7 @@ V7_FILTER_RELAXATION_MAX     = 0.30
 V7_HARD_RISK_CAP_ENABLED        = True
 HARD_RISK_MAX_PER_TRADE         = 0.50
 HARD_RISK_MAX_PER_TRADE_CEILING = 1.00
-HARD_RISK_DAILY_LOSS_PERCENT    = MAX_DAILY_LOSS_USD / BASE_ACCOUNT_BALANCE * 100.0  # Legacy reporting alias only.
+HARD_RISK_DAILY_LOSS_PERCENT    = MAX_DAILY_LOSS_PERCENT
 
 V7_SESSION_INTELLIGENCE_ENABLED = True
 
@@ -1314,6 +1313,7 @@ MIN_RR_GUARD_ABSOLUTE_FLOOR = 1.2
 TRAILING_BASE_ATR_MULT = {
     "SMC":   1.5,
     "DAILY": 2.0,
+    "TSM":   1.5,
 }
 
 TRAILING_ALIGNMENT_FACTOR = {
@@ -1328,6 +1328,7 @@ TRAILING_ALIGNMENT_FACTOR = {
 TRAILING_MIN_DISTANCE_BY_STRATEGY = {
     "SMC":   4.0,
     "DAILY": MIN_TRAIL,  # تبقى DAILY على الحد الأدنى العام الأصلي (الأكثر تحفظًا)
+    "TSM": MIN_TRAIL,
 }
 
 # SMC تحديدًا: التريلينج المتدرج لا يُفعَّل إلا بعد تحقق TP1 (حماية أولاً عبر break-even)

@@ -22,8 +22,13 @@ import json
 import os
 import time
 import threading
+from datetime import datetime, time as datetime_time, timezone
+from zoneinfo import ZoneInfo
 from typing import Optional
 
+_CAIRO_TIMEZONE = ZoneInfo('Africa/Cairo')
+_WEEKLY_POSITION_CLOSE_TIME = datetime_time(22, 0)
+_WEEKLY_MARKET_CLOSE_TIME = datetime_time(23, 0)
 
 try:
     from core.settings import (
@@ -49,11 +54,36 @@ _STATE_PATH = os.path.join('data', 'memory', 'loss_pause_guard.json')
 _pause_guard_lock = threading.RLock()
 
 
+def is_weekly_market_close_blocked(now: Optional[datetime] = None) -> bool:
+    """Block new entries and regular position management from Friday 22:00 Cairo."""
+    current_time = now or datetime.now(timezone.utc)
+    if current_time.tzinfo is None:
+        raise ValueError('now must be timezone-aware')
+
+    cairo_time = current_time.astimezone(_CAIRO_TIMEZONE)
+    return cairo_time.weekday() in (5, 6) or (
+        cairo_time.weekday() == 4
+        and cairo_time.time() >= _WEEKLY_POSITION_CLOSE_TIME
+    )
+
+
+def is_weekly_close_liquidation_window(now: Optional[datetime] = None) -> bool:
+    """Return true during Friday 22:00-23:00 Cairo, the broker's close hour."""
+    current_time = now or datetime.now(timezone.utc)
+    if current_time.tzinfo is None:
+        raise ValueError('now must be timezone-aware')
+
+    cairo_time = current_time.astimezone(_CAIRO_TIMEZONE)
+    return (
+        cairo_time.weekday() == 4
+        and _WEEKLY_POSITION_CLOSE_TIME
+        <= cairo_time.time()
+        < _WEEKLY_MARKET_CLOSE_TIME
+    )
+
+
 def _ensure_state_dir() -> None:
-    try:
-        os.makedirs(os.path.dirname(_STATE_PATH), exist_ok=True)
-    except Exception:
-        pass
+    os.makedirs(os.path.dirname(_STATE_PATH), exist_ok=True)
 
 
 def _load_state() -> dict:
@@ -73,9 +103,11 @@ def _load_state() -> dict:
             data = json.load(f)
         if not isinstance(data, dict):
             raise ValueError('state not dict')
-        # make sure keys exist
+        consecutive_losses = int(data.get('consecutive_losses', 0) or 0)
+        if consecutive_losses < 0:
+            raise ValueError('consecutive_losses cannot be negative')
         return {
-            'consecutive_losses': int(data.get('consecutive_losses', 0) or 0),
+            'consecutive_losses': consecutive_losses,
             'last_loss_timestamp': float(data.get('last_loss_timestamp', 0.0) or 0.0),
             'last_loss_ticket': data.get('last_loss_ticket'),
             'pause_active': bool(data.get('pause_active', False)),
@@ -85,25 +117,35 @@ def _load_state() -> dict:
                 data.get('pause_signal_baseline_captured', False)
             ),
         }
-    except Exception:
+    except (OSError, json.JSONDecodeError, TypeError, ValueError) as exc:
         return {
-            'consecutive_losses': 0,
+            'consecutive_losses': max(LOSS_PAUSE_TRIGGER, 1),
             'last_loss_timestamp': 0.0,
             'last_loss_ticket': None,
-            'pause_active': False,
+            'pause_active': True,
             'pause_start_timestamp': 0.0,
             'last_signal_signature': '',
             'pause_signal_baseline_captured': False,
+            '_state_error': f'{type(exc).__name__}: {exc}',
         }
 
 
 def _save_state(state: dict) -> None:
     _ensure_state_dir()
+    temporary_path = f'{_STATE_PATH}.tmp'
     try:
-        with open(_STATE_PATH, 'w', encoding='utf-8') as f:
+        with open(temporary_path, 'w', encoding='utf-8') as f:
             json.dump(state, f, indent=2)
-    except Exception as exc:
-        print(f'⚠️ LOSS_PAUSE_GUARD: failed to persist state: {exc}')
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temporary_path, _STATE_PATH)
+    except (OSError, TypeError, ValueError) as exc:
+        try:
+            if os.path.exists(temporary_path):
+                os.remove(temporary_path)
+        except OSError:
+            pass
+        raise RuntimeError(f'LOSS_PAUSE_STATE_PERSIST_FAILED: {exc}') from exc
 
 
 def _fetch_choch_bos(snapshot_or_symbol) -> dict:
@@ -210,6 +252,10 @@ def register_trade_result(trade_result: str, ticket: Optional[int] = None,
       dict الحالة الجديدة.
     """
     state = _load_state()
+    if state.get('_state_error'):
+        raise RuntimeError(
+            f'LOSS_PAUSE_STATE_UNAVAILABLE: {state["_state_error"]}'
+        )
 
     if trade_result == 'LOSS' or (profit is not None and float(profit) < 0):
         state['consecutive_losses'] = int(state.get('consecutive_losses', 0)) + 1
@@ -254,7 +300,12 @@ def register_trade_result(trade_result: str, ticket: Optional[int] = None,
 # =========================================================================
 
 
-def evaluate_loss_pause(snapshot_or_symbol, market_regime: Optional[str] = None) -> dict:
+def evaluate_loss_pause(
+    snapshot_or_symbol,
+    market_regime: Optional[str] = None,
+    *,
+    now: Optional[datetime] = None,
+) -> dict:
     """
     فحص ما إذا كان التداول مسموحاً الآن.
 
@@ -272,11 +323,27 @@ def evaluate_loss_pause(snapshot_or_symbol, market_regime: Optional[str] = None)
       }
     """
     with _pause_guard_lock:  # HIGH FIX #8: Lock entire evaluation
-        return _evaluate_loss_pause_impl(snapshot_or_symbol, market_regime)
+        return _evaluate_loss_pause_impl(snapshot_or_symbol, market_regime, now)
 
 
-def _evaluate_loss_pause_impl(snapshot_or_symbol, market_regime: Optional[str] = None) -> dict:
+def _evaluate_loss_pause_impl(
+    snapshot_or_symbol,
+    market_regime: Optional[str] = None,
+    now: Optional[datetime] = None,
+) -> dict:
     """Implementation of loss pause evaluation. MUST be called under _pause_guard_lock."""
+    if is_weekly_market_close_blocked(now):
+        state = _load_state()
+        return {
+            'trading_allowed': False,
+            'reason': 'WEEKLY_MARKET_CLOSE_WINDOW',
+            'state': state,
+            'fresh_signal_detected': False,
+            'consecutive_losses': int(state.get('consecutive_losses', 0) or 0),
+            'regime_active_for_pause': False,
+            'market_close_blocked': True,
+        }
+
     if not LOSS_PAUSE_ENABLED:
         return {
             'trading_allowed': True,
@@ -285,9 +352,19 @@ def _evaluate_loss_pause_impl(snapshot_or_symbol, market_regime: Optional[str] =
             'fresh_signal_detected': False,
             'consecutive_losses': 0,
             'regime_active_for_pause': False,
+            'market_close_blocked': False,
         }
 
     state = _load_state()
+    if state.get('_state_error'):
+        return {
+            'trading_allowed': False,
+            'reason': 'LOSS_PAUSE_STATE_UNAVAILABLE',
+            'state': state,
+            'fresh_signal_detected': False,
+            'consecutive_losses': int(state.get('consecutive_losses', 0) or 0),
+            'regime_active_for_pause': False,
+        }
     consecutive = int(state.get('consecutive_losses', 0) or 0)
     pause_active = bool(state.get('pause_active', False))
 

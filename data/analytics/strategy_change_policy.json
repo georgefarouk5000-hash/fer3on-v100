@@ -1,0 +1,19 @@
+{
+  "policy": "USER_APPROVED_STRATEGY_FREEZE",
+  "status": "SATISFIED_WITH_CURRENT_PERFORMANCE",
+  "change_approval_required": true,
+  "approval_required_by": "USER_PERSONAL_CONFIRMATION",
+  "approved_at": "2026-11-28T02:05:01+02:00",
+  "approved_build": "FER3ON-FINAL-build1-MERGED-rearch-cert6",
+  "protected_strategies": [
+    "DAILY",
+    "IMPULSE_RETEST",
+    "SMC",
+    "TSM",
+    "FER3ON_PLUS4"
+  ],
+  "allowed_changes": [],
+  "automatic_mutation_enabled": false,
+  "approval_token": "USER-APPROVED-2026-11-28",
+  "user_statement": "I am currently satisfied with the bot's performance and do not want any changes to this strategy without my personal confirmation."
+}
