@@ -91,7 +91,7 @@ from core.settings import (
     BROKER_STOP_LEVEL_FALLBACK, CHECK_INTERVAL, DAILY_MAGIC, DAILY_RUNTIME_ENABLED, IMPULSE_RETEST_MAGIC,
     IMPULSE_RETEST_RUNTIME_ENABLED, SMC_MAGIC, SYMBOL, TESTING_MODE_LOT_CAPS, MAX_DAILY_TRADES,
     TSM_MAGIC, TSM_RUNTIME_ENABLED,
-    SMC_RUNTIME_ENABLED,
+    SMC_RUNTIME_ENABLED, DAILY_H4_TREND_GATE_ENABLED,
     BASE_ACCOUNT_BALANCE, MAX_LOT, TRADE_COOLDOWN, ASIA_TRADING_ENABLED,
     OFF_HOURS_MAX_TRADES,
     MAX_SAME_DIRECTION_POSITIONS,
@@ -1179,6 +1179,17 @@ def _build_live_snapshot(symbol: str, strategy: str = 'SMC') -> dict:
         )
         if signal == 'NONE':
             signal = _derive_signal(structure.get('bias'), liquidity.get('bias'))
+    if strategy == 'DAILY' and signal != 'NONE' and DAILY_H4_TREND_GATE_ENABLED:
+        from core.daily.h4_trend_gate import h4_trend_allows
+        _h4_ok, _h4_reason = h4_trend_allows(signal, closed_h4_rates)
+        if not _h4_ok:
+            return {
+                'ready': False,
+                'reason': _h4_reason,
+                'strategy': strategy,
+                'tick': tick,
+                'signal': signal,
+            }
     if signal == 'NONE':
         return {
             'ready': False,

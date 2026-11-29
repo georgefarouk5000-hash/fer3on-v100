@@ -649,6 +649,9 @@ FER3ON_PLUS4_RUNTIME_ENABLED = os.getenv(
 SMC_RUNTIME_ENABLED = os.getenv(
     'FER3ON_SMC_ENABLED', 'True'
 ).lower() in ('true', '1', 'yes')
+DAILY_H4_TREND_GATE_ENABLED = os.getenv(
+    'FER3ON_DAILY_H4_TREND_GATE', 'False'
+).lower() in ('true', '1', 'yes')
 SMC_LIMIT_ORDER_EXPIRY_SECONDS = 15 * 60
 SHADOW_RUN_MAX_CYCLES = max(0, int(os.getenv('FER3ON_SHADOW_MAX_CYCLES', '0') or 0))
 
