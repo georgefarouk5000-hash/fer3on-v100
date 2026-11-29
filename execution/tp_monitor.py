@@ -50,6 +50,9 @@ def process_tp_ladders(symbol: str) -> None:
 
         for pos in positions:
             ticket = int(pos.ticket)
+            # Donchian trial positions keep their fixed broker SL/TP (no partial-close ladder).
+            if strategy_from_magic(getattr(pos, 'magic', None), default='') == 'DONCHIAN':
+                continue
             ladder = get_registered_ladder(ticket)
             if not ladder:
                 pos_type = 'BUY' if pos.type == mt5.POSITION_TYPE_BUY else 'SELL'

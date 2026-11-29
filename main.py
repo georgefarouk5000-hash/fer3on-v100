@@ -3391,6 +3391,29 @@ def _run_fer3on_plus4(symbol: str) -> None:
     )
 
 
+def _run_donchian_trial(symbol: str) -> None:
+    """Long-only Donchian H1-20 demo trial. Disabled unless DONCHIAN_RUNTIME_ENABLED."""
+    from core import settings as _st
+    if not getattr(_st, 'DONCHIAN_RUNTIME_ENABLED', False):
+        return
+    from core.donchian.runtime import run_donchian
+    from core.trading_execution import trading_execution_status
+    run_donchian(
+        symbol,
+        mt5,
+        {
+            'enabled': True,
+            'magic': int(_st.DONCHIAN_MAGIC),
+            'risk_pct': float(_st.DONCHIAN_TRIAL_RISK_PCT),
+            'halt_loss_usd': float(_st.DONCHIAN_TRIAL_HALT_LOSS_USD),
+            'max_lot': float(_st.DONCHIAN_TRIAL_MAX_LOT),
+            'channel': 20,
+        },
+        _live_account_balance,
+        trading_execution_status,
+    )
+
+
 def main():
     print('=' * 60)
     print('   FER3ON-AI-V3-PLUS-PLUS-PLUS')
@@ -3644,6 +3667,13 @@ def main():
                 print(
                     '🛑 FER3ON_PLUS4_RUNTIME_ERROR | '
                     f'{type(_plus4_error).__name__}: {_plus4_error}'
+                )
+            try:
+                _run_donchian_trial(SYMBOL)
+            except Exception as _donchian_error:
+                print(
+                    '🛑 DONCHIAN_RUNTIME_ERROR | '
+                    f'{type(_donchian_error).__name__}: {_donchian_error}'
                 )
 
             snapshot = _build_live_snapshot(SYMBOL)
