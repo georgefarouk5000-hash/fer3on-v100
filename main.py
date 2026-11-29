@@ -3392,7 +3392,7 @@ def _run_fer3on_plus4(symbol: str) -> None:
 
 
 def _run_donchian_trial(symbol: str) -> None:
-    """Long-only Donchian H1-20 demo trial. Disabled unless DONCHIAN_RUNTIME_ENABLED."""
+    """Symmetric (BUY+SELL) Donchian H1-20 demo trial. Disabled unless DONCHIAN_RUNTIME_ENABLED."""
     from core import settings as _st
     if not getattr(_st, 'DONCHIAN_RUNTIME_ENABLED', False):
         return

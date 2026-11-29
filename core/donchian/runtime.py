@@ -1,12 +1,13 @@
-"""Isolated live runner for the long-only Donchian H1-20 trend trial (DEMO).
+"""Isolated live runner for the symmetric (BUY and SELL) Donchian H1-20 trend trial (DEMO).
 
 Self-contained on purpose: it does not use the shared risk engine, lot engine,
 trailing, break-even or TP ladder, so the 5% risk and the fixed SL/TP are exactly
 what the replay tested. It only touches positions carrying DONCHIAN_MAGIC.
 
 Rules (match replay): on each new closed H1 bar, BUY if close > highest high of the
-previous 20 bars. SL = 2*ATR(14), TP = 3R, market order, one open position at a time.
-Long only (shorts lost in every replay stream).
+previous 20 bars, SELL if close < lowest low of the previous 20 bars.
+SL = 2*ATR(14), TP = 3R, market order, one open position at a time. Symmetric: no
+direction is blocked.
 
 Switches, all must allow trading:
   settings.DONCHIAN_RUNTIME_ENABLED  (False by default)
@@ -91,9 +92,11 @@ def run_donchian(symbol: str, mt5, cfg: dict, balance_fn: Callable[[], Optional[
     _last_bar_time = bar_time
     bars = [{"high": float(r["high"]), "low": float(r["low"]), "close": float(r["close"])} for r in rates]
     sig = donchian_signal(bars, int(cfg.get("channel", 20)), float(cfg.get("sl_atr", 2.0)), float(cfg.get("tp_r", 3.0)))
-    if sig is None or sig["direction"] != "BUY":  # long only
+    if sig is None:
         return None
-    base = {"bar_time": bar_time, "channel_high": sig["channel_high"], "sl_dist": round(sig["sl_dist"], 3)}
+    direction = sig["direction"]  # "BUY" or "SELL", both traded
+    base = {"bar_time": bar_time, "direction": direction, "channel_high": sig["channel_high"],
+            "channel_low": sig["channel_low"], "sl_dist": round(sig["sl_dist"], 3)}
 
     if os.path.exists(STOP_FILE):
         _log("BLOCKED", reason="STOP_FILE_PRESENT", **base)
@@ -148,16 +151,23 @@ def run_donchian(symbol: str, mt5, cfg: dict, balance_fn: Callable[[], Optional[
         _log("SKIP", reason="MIN_LOT_RISK_TOO_HIGH", lot=lot, risk_usd=round(risk_usd_plan, 2),
              target_risk=round(target_risk, 2), **base)
         return None
-    entry = float(tick.ask)
     digits = int(getattr(info, "digits", 2) or 2)
-    sl = round(entry - sl_dist, digits)
-    tp = round(entry + tp_dist, digits)
+    if direction == "BUY":
+        entry = float(tick.ask)
+        sl = round(entry - sl_dist, digits)
+        tp = round(entry + tp_dist, digits)
+        order_type = mt5.ORDER_TYPE_BUY
+    else:
+        entry = float(tick.bid)
+        sl = round(entry + sl_dist, digits)
+        tp = round(entry - tp_dist, digits)
+        order_type = mt5.ORDER_TYPE_SELL
     filling = getattr(info, "filling_mode", None)
     if filling not in (0, 1, 2):
         filling = mt5.ORDER_FILLING_IOC
     req = {
         "action": mt5.TRADE_ACTION_DEAL, "symbol": symbol, "volume": float(lot),
-        "type": mt5.ORDER_TYPE_BUY, "price": entry, "sl": sl, "tp": tp, "deviation": 20,
+        "type": order_type, "price": entry, "sl": sl, "tp": tp, "deviation": 20,
         "magic": magic, "comment": "F3-DONCHIAN", "type_time": mt5.ORDER_TIME_GTC,
         "type_filling": filling,
     }

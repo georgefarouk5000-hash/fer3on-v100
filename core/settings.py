@@ -1466,7 +1466,7 @@ DAILY_RUNTIME_ENABLED                     = True
 # Donchian breakout module: isolated, DISABLED until explicitly enabled by the owner.
 DONCHIAN_RUNTIME_ENABLED                  = os.getenv('DONCHIAN_RUNTIME_ENABLED', '0').strip() == '1'
 DONCHIAN_TOTAL_RISK_PCT                   = 2.0
-# Long-only Donchian H1-20 DEMO trial (core/donchian/runtime.py). Replay-only evidence; owner-ordered.
+# Symmetric (BUY+SELL) Donchian H1-20 DEMO trial (core/donchian/runtime.py). Replay evidence only.
 DONCHIAN_TRIAL_RISK_PCT                   = 5.0    # % of balance per trade
 DONCHIAN_TRIAL_HALT_LOSS_USD              = 300.0  # stop new entries when realized trial P&L <= -this
 DONCHIAN_TRIAL_MAX_LOT                    = 0.20
