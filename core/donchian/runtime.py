@@ -23,6 +23,7 @@ import os
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Optional
 
+from core import unified_risk
 from core.donchian.signal import atr, d1_adx_rising, donchian_signal, lot_size
 
 LOG_PATH = "data/analytics/donchian/events.jsonl"
@@ -75,6 +76,28 @@ def realized_pnl_since_start(mt5, magic: int) -> Optional[float]:
         return None
 
 
+_last_resolve: float = 0.0
+
+
+def _maybe_resolve_blocks(symbol: str, mt5) -> None:
+    """Hourly: add the hypothetical result (SL/TP first touch on M1) to logged blocks."""
+    global _last_resolve
+    now = datetime.now(timezone.utc).timestamp()
+    if now - _last_resolve < 3600:
+        return
+    _last_resolve = now
+
+    def get_m1(start: float):
+        rows = mt5.copy_rates_range(symbol, mt5.TIMEFRAME_M1, datetime.fromtimestamp(start, timezone.utc),
+                                    datetime.now(timezone.utc))
+        return [] if rows is None else [{"time": float(r["time"]), "high": float(r["high"]),
+                                         "low": float(r["low"])} for r in rows]
+    try:
+        unified_risk.resolve_blocks(get_m1)
+    except Exception:
+        pass
+
+
 def run_donchian(symbol: str, mt5, cfg: dict, balance_fn: Callable[[], Optional[float]],
                  execution_allowed_fn: Optional[Callable[[], tuple]] = None) -> Optional[dict]:
     """One main-loop tick. Returns the order result dict when an order was sent, else None."""
@@ -83,6 +106,7 @@ def run_donchian(symbol: str, mt5, cfg: dict, balance_fn: Callable[[], Optional[
         return None
     if mt5 is None:
         return None
+    _maybe_resolve_blocks(symbol, mt5)
     magic = int(cfg["magic"])
     rates = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_H1, 1, 120)  # start_pos=1 -> closed bars only
     if rates is None or len(rates) < 60:
@@ -109,6 +133,11 @@ def run_donchian(symbol: str, mt5, cfg: dict, balance_fn: Callable[[], Optional[
         return None
     if not rising:
         _log("SKIP", reason="D1_ADX_NOT_RISING", **base)
+        _c = float(bars[-1]["close"])
+        _s = 1 if direction == "BUY" else -1
+        unified_risk.log_filter_block(
+            filter_name="D1_ADX_NOT_RISING", strategy="DONCHIAN", direction=direction, entry=_c,
+            sl=_c - _s * sig["sl_dist"], tp=_c + _s * sig["tp_dist"], symbol=symbol)
         return None
 
     if os.path.exists(STOP_FILE):

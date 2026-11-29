@@ -936,8 +936,9 @@ def _build_live_snapshot(symbol: str, strategy: str = 'DAILY') -> dict:
     h4_rates = None
     market_as_of = now
     if strategy == 'DAILY':
+        _stop_tf_label, _stop_tf_const = _structure_stop_timeframe()
         m15_rates = mt5.copy_rates_from_pos(
-            symbol, mt5.TIMEFRAME_M15, 1, 121
+            symbol, _stop_tf_const, 1, 121
         ) if mt5 is not None else None
         if m15_rates is None or len(m15_rates) < 30:
             return {
@@ -982,7 +983,7 @@ def _build_live_snapshot(symbol: str, strategy: str = 'DAILY') -> dict:
             current_price=current_price,
         )
         stop_structure_atr = float(calculate_atr(m15_rates) or 0.0)
-        stop_timeframe = 'M15'
+        stop_timeframe = _stop_tf_label
         if strategy_atr <= 0:
             return {
                 'ready': False,
@@ -3154,6 +3155,20 @@ def _run_fer3on_plus4(symbol: str) -> None:
             "evidence": candidate.evidence(),
         },
     )
+
+
+def _structure_stop_timeframe():
+    """(label, MT5 constant) of the swing-structure timeframe used for the DAILY stop/target.
+    One setting, settings.STRUCTURE_STOP_TIMEFRAME (default M15). Unknown value falls back to M15."""
+    from core import settings as _st
+    label = str(getattr(_st, 'STRUCTURE_STOP_TIMEFRAME', 'M15') or 'M15').strip().upper()
+    table = {'M1': 'TIMEFRAME_M1', 'M5': 'TIMEFRAME_M5', 'M15': 'TIMEFRAME_M15', 'M30': 'TIMEFRAME_M30',
+             'H1': 'TIMEFRAME_H1', 'H4': 'TIMEFRAME_H4'}
+    name = table.get(label)
+    const = getattr(mt5, name, None) if name else None
+    if const is None:
+        label, const = 'M15', mt5.TIMEFRAME_M15
+    return label, const
 
 
 def _run_donchian_trial(symbol: str) -> None:

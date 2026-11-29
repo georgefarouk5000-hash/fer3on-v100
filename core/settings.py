@@ -1475,3 +1475,8 @@ DONCHIAN_TRIAL_MAX_LOT                    = 0.20
 GENETIC_EVOLUTION_ENABLED                 = True
 GENETIC_EVOLUTION_LIVE_INFLUENCE          = False
 GENETIC_EVOLUTION_MIN_VALID_SAMPLES       = 100
+
+
+# Swing-structure timeframe used for the DAILY stop/target (single setting; default M15).
+# Accepted: M1 M5 M15 M30 H1 H4. IMPULSE_RETEST, TSM and PLUS4 are defined on M15 and are not affected.
+STRUCTURE_STOP_TIMEFRAME                  = os.getenv('STRUCTURE_STOP_TIMEFRAME', 'M15').strip().upper()
