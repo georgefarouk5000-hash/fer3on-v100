@@ -1,7 +1,7 @@
 """Optional DAILY trend gate: trade only with the H4 trend (symmetric).
 
 BUY allowed only if the last CLOSED H4 close is above its SMA50; SELL only if below.
-Default OFF (FER3ON_DAILY_H4_TREND_GATE). Rule mirrors the replay-tested gate.
+Default ON on this local branch (set FER3ON_DAILY_H4_TREND_GATE=False to disable). Rule mirrors the replay-tested gate.
 """
 from __future__ import annotations
 
