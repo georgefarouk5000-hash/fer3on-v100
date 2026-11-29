@@ -95,6 +95,20 @@ def process_tp_ladders(symbol: str) -> None:
                 target_volume = base_volume * close_pct
                 close_vol = _round_volume(symbol, min(total_vol, target_volume))
 
+                # [MIN-LOT FIX] Step rounding can inflate a partial close into
+                # a full-position close (50% of 0.01 lot rounds up to the 0.01
+                # step, so TP1 would close the whole position at 1.2R). When
+                # that happens at a non-final target, skip the target instead
+                # of closing: carry the full position to the next ladder
+                # target. A final target still closes in full, as designed.
+                if (
+                    close_vol >= total_vol > 0.0
+                    and target_volume < total_vol
+                    and next_pending_target(levels, closed + [next_level['label']])
+                ):
+                    mark_target_closed(ticket, next_level['label'])
+                    continue
+
                 if close_vol <= 0.0 or total_vol <= 0.0:
                     mark_target_closed(ticket, next_level['label'])
                     if not next_pending_target(levels, ladder.get('closed_labels', [])):
