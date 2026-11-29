@@ -187,10 +187,9 @@ from core.fer3on_decision_authority import decision_to_runtime_format
 AUTHORITY = get_unified_authority()
 
 # ---------------------------------------------------------------- simulator
-MAGIC = {"SMC": main.SMC_MAGIC, "DAILY": main.DAILY_MAGIC,
+MAGIC = {"DAILY": main.DAILY_MAGIC,
          "IMPULSE_RETEST": main.IMPULSE_RETEST_MAGIC}
 trades = []          # closed trades
-pendings = []        # open SMC limit orders
 skip_reasons = Counter()
 _ticket = [100000]
 
@@ -280,23 +279,6 @@ def run(start_epoch=None, end_epoch=None, logfile=os.path.join(OUT_DIR, "replay_
                 hit = manage_bar(pos, mb)
                 if hit:
                     close_position(pos, hit[0], mb["time"] + 60, hit[1])
-            for po in list(pendings):
-                if mb["time"] >= po["expiry"]:
-                    pendings.remove(po); continue
-                if po["signal"] == "BUY":
-                    if mb["high"] >= po["tp"]:  # ran to target without fill
-                        pendings.remove(po); continue
-                    if mb["low"] <= po["price"]:
-                        fill = min(po["price"], mb["open"])
-                        pendings.remove(po)
-                        OPEN.append(open_position("SMC", "BUY", fill, po["sl"], po["tp"], mb["time"], "LIMIT"))
-                else:
-                    if mb["low"] <= po["tp"]:
-                        pendings.remove(po); continue
-                    if mb["high"] >= po["price"]:
-                        fill = max(po["price"], mb["open"])
-                        pendings.remove(po)
-                        OPEN.append(open_position("SMC", "SELL", fill, po["sl"], po["tp"], mb["time"], "LIMIT"))
 
         # 2) DAILY trailing on each new closed D1
         fi = FAKE._forming_idx("D1")
@@ -341,16 +323,9 @@ def run(start_epoch=None, end_epoch=None, logfile=os.path.join(OUT_DIR, "replay_
                         req = main._build_order_request(
                             signal, LOT, snap["sl_dist"], snap["tp_dist"],
                             atr=snap["atr"], strategy=strategy, tick=tick,
-                            limit_price=(snap.get("entry_price")
-                                         if snap.get("entry_order_type") == "LIMIT" else None),
                         )
                     if req is None or req.get("error"):
                         skip_reasons[(strategy, "ORDER_REQUEST_REJECTED")] += 1
-                    elif snap.get("entry_order_type") == "LIMIT":
-                        pendings.append({
-                            "price": req["price"], "sl": req["sl"], "tp": req["tp"],
-                            "signal": signal, "expiry": clock + main.SMC_LIMIT_ORDER_EXPIRY_SECONDS,
-                        })
                     else:
                         entry = float(tick.ask if signal == "BUY" else tick.bid)
                         OPEN.append(open_position(strategy, signal, entry,
@@ -409,7 +384,7 @@ if __name__ == "__main__":
     t0 = datetime.now()
     run()
     print(f"done in {datetime.now()-t0} | trades={len(trades)}")
-    for st in ("SMC", "DAILY", "IMPULSE_RETEST"):
+    for st in ("DAILY", "IMPULSE_RETEST"):
         tt = [t for t in trades if t["strategy"] == st]
         print(st, len(tt), "wins", sum(1 for x in tt if x["win"]))
     print("top skip reasons:")

@@ -89,9 +89,9 @@ from core.session_intelligence import (
 )
 from core.settings import (
     BROKER_STOP_LEVEL_FALLBACK, CHECK_INTERVAL, DAILY_MAGIC, DAILY_RUNTIME_ENABLED, IMPULSE_RETEST_MAGIC,
-    IMPULSE_RETEST_RUNTIME_ENABLED, SMC_MAGIC, SYMBOL, TESTING_MODE_LOT_CAPS, MAX_DAILY_TRADES,
+    IMPULSE_RETEST_RUNTIME_ENABLED, SYMBOL, TESTING_MODE_LOT_CAPS, MAX_DAILY_TRADES,
     TSM_MAGIC, TSM_RUNTIME_ENABLED,
-    SMC_RUNTIME_ENABLED, DAILY_H4_TREND_GATE_ENABLED,
+    DAILY_H4_TREND_GATE_ENABLED,
     BASE_ACCOUNT_BALANCE, MAX_LOT, TRADE_COOLDOWN, ASIA_TRADING_ENABLED,
     OFF_HOURS_MAX_TRADES,
     MAX_SAME_DIRECTION_POSITIONS,
@@ -106,7 +106,6 @@ from core.settings import (
     PROACTIVE_OPPORTUNITY_SCAN_INTERVAL,
     TP_ATR_CAP_MULT, TP_SL_MULT,
     get_tp_cap_multiplier, get_tp_sl_multiplier,
-    SMC_LIMIT_ORDER_EXPIRY_SECONDS,
 )
 from core.portfolio_risk_authority import (
     evaluate_risk,
@@ -118,7 +117,6 @@ from core.portfolio_risk_authority import (
 from core.startup_check import run_startup_check
 from core.test_mode_manager import get_quota_state
 from core.trade_executor import (
-    cancel_invalidated_smc_pending_orders,
     execute_trade,
     get_filled_volume,
 )
@@ -163,11 +161,6 @@ from ml.feature_engine import extract_live_features
 from ml.ml_orchestrator import ml_evaluate_trade
 from brain.master_brain import get_master_score
 from core.liquidity_intelligence import get_liquidity_bias
-from core.smc_entry_engine import (
-    check_smc_entry_sequence,
-    get_smc_retest_limit_price,
-    is_smc_limit_entry_passive,
-)
 
 # =============================================================================
 # SMART COUNTER-TRADING ENGINE
@@ -189,7 +182,7 @@ except Exception as _smart_counter_err:
 # =============================================================================
 # PHASE 1B/1E — Signal Snapshot Bridge (Unified for ALL Strategies)
 # Converts dict-based signals to SignalSnapshot contracts (non-breaking)
-# Supports the active SMC and DAILY strategies.
+# Supports the active DAILY strategy (SMC strategy deleted 2026-11-29).
 # =============================================================================
 try:
     from core.phase1b_main_bridge import UnifiedStrategyBridge
@@ -403,7 +396,6 @@ def _print_minute_report(
         offset_seconds=_mt5_utc_offset_seconds,
     )
     strategy_names = (
-        "SMC",
         "DAILY",
         "IMPULSE_RETEST",
         "TSM",
@@ -680,7 +672,7 @@ def _run_resolvers_cycle(snapshot: dict) -> None:
                             'open_time': open_time,
                             'strategy': strategy_from_magic(
                                 getattr(position, 'magic', None),
-                                default='SMC',
+                                default='DAILY',
                             ),
                         },
                         candles,
@@ -696,7 +688,7 @@ def _run_resolvers_cycle(snapshot: dict) -> None:
                             'symbol': SYMBOL,
                             'strategy': strategy_from_magic(
                                 getattr(position, 'magic', None),
-                                default='SMC',
+                                default='DAILY',
                             ),
                             **result,
                         })
@@ -796,12 +788,11 @@ def _build_order_request(
     sl_dist: float,
     tp_dist: float,
     atr: float = None,
-    strategy: str = 'SMC',
+    strategy: str = 'DAILY',
     tick=None,
     structural_stop: bool = False,
     market_regime: str = None,
     confidence=1.0,
-    limit_price: Optional[float] = None,
     structural_target: bool = False,
 ):
     if tick is None:
@@ -832,8 +823,8 @@ def _build_order_request(
         structural_target=structural_target,
         market_regime=market_regime,
         confidence=confidence,
-        entry_price=float(limit_price) if limit_price is not None else 0.0,
-        signal=signal if limit_price is not None else '',
+        entry_price=0.0,
+        signal='',
     )
     if not final.get('valid', False):
         return {
@@ -851,7 +842,7 @@ def _build_order_request(
         try:
             from analytics.tp_cap_monitor import record_tp_cap_event
             record_tp_cap_event(
-                strategy=str(strategy or 'SMC').upper(), signal=signal, atr=atr,
+                strategy=str(strategy or 'DAILY').upper(), signal=signal, atr=atr,
                 sl_dist=sl_dist, tp_dist_requested=original_tp,
                 tp_dist_capped=tp_dist,
                 cap_multiplier_atr=float(get_tp_cap_multiplier(strategy)),
@@ -860,41 +851,7 @@ def _build_order_request(
         except Exception as _tp_log_err:
             print(f'⚠️ TP_CAP_MONITOR_LOG_FAILED (non-fatal): {_tp_log_err}')
 
-    is_pending = limit_price is not None
-    if is_pending:
-        if str(strategy).upper() != 'SMC':
-            return {'valid': False, 'reason': 'LIMIT_ENTRY_ONLY_SUPPORTED_FOR_SMC'}
-        try:
-            price = float(limit_price)
-        except (TypeError, ValueError):
-            return {'valid': False, 'reason': 'INVALID_LIMIT_ENTRY_PRICE'}
-        if price <= 0:
-            return {'valid': False, 'reason': 'INVALID_LIMIT_ENTRY_PRICE'}
-        digits = getattr(symbol_info, 'digits', None) if symbol_info else None
-        if digits is not None:
-            price = round(price, int(digits))
-        if str(signal).upper() == 'SELL':
-            order_type = mt5.ORDER_TYPE_SELL_LIMIT
-            current_price = float(getattr(tick, 'bid', 0.0) or 0.0)
-            sl = round(price + sl_dist, 5)
-            tp = round(price - tp_dist, 5)
-        else:
-            order_type = mt5.ORDER_TYPE_BUY_LIMIT
-            current_price = float(getattr(tick, 'ask', 0.0) or 0.0)
-            sl = round(price - sl_dist, 5)
-            tp = round(price + tp_dist, 5)
-        if not is_smc_limit_entry_passive(signal, price, current_price):
-            return {'valid': False, 'reason': 'SMC_LIMIT_PRICE_NO_LONGER_PASSIVE'}
-        # MT5 reads pending-order expiration on the broker SERVER clock, not UTC.
-        # A UTC epoch + 15 min is already in the past on a UTC+2/+3 server
-        # (retcode 10022 Invalid expiration). Shift by the tick-inferred offset.
-        server_offset = infer_mt5_utc_offset_seconds(tick)
-        if server_offset is None:
-            return {'valid': False, 'reason': 'SMC_PENDING_SERVER_TIME_UNKNOWN'}
-        pending_expiration = (
-            int(time.time()) + int(server_offset) + SMC_LIMIT_ORDER_EXPIRY_SECONDS
-        )
-    elif str(signal).upper() == 'SELL':
+    if str(signal).upper() == 'SELL':
         order_type = mt5.ORDER_TYPE_SELL
         price = float(getattr(tick, 'bid', 0.0) or 0.0)
         # FER3ON FINAL BUGFIX [SLTP-1]: sl_dist/tp_dist are RAW PRICE UNITS
@@ -927,16 +884,13 @@ def _build_order_request(
     # =================================================================
     # FIXED: نوع الـ filling — IOC بدل RETURN
     # =================================================================
-    if is_pending:
-        filling = mt5.ORDER_FILLING_RETURN
-    else:
-        filling = getattr(symbol_info, 'filling_mode', None) if symbol_info else None
-        if filling is None or filling not in (0, 1, 2):
-            filling = mt5.ORDER_FILLING_IOC
+    filling = getattr(symbol_info, 'filling_mode', None) if symbol_info else None
+    if filling is None or filling not in (0, 1, 2):
+        filling = mt5.ORDER_FILLING_IOC
 
     return {
         'symbol': SYMBOL,
-        'action': mt5.TRADE_ACTION_PENDING if is_pending else mt5.TRADE_ACTION_DEAL,
+        'action': mt5.TRADE_ACTION_DEAL,
         'volume': float(lot),
         'type': order_type,
         'price': price,
@@ -945,30 +899,18 @@ def _build_order_request(
         'deviation': 20,
         'magic': magic_from_strategy(
             strategy,
-            fallback=DAILY_MAGIC if str(strategy).upper() == 'DAILY' else SMC_MAGIC,
+            fallback=DAILY_MAGIC,
         ),
         'comment': f'F3-{str(strategy).upper()}',
-        'type_time': (
-            mt5.ORDER_TIME_SPECIFIED if is_pending else mt5.ORDER_TIME_GTC
-        ),
+        'type_time': mt5.ORDER_TIME_GTC,
         'type_filling': filling,
-        **(
-            {'expiration': pending_expiration}
-            if is_pending else {}
-        ),
     }
 
 
-def _build_live_snapshot(symbol: str, strategy: str = 'SMC') -> dict:
-    strategy = str(strategy or 'SMC').strip().upper()
-    if strategy not in {'SMC', 'DAILY'}:
+def _build_live_snapshot(symbol: str, strategy: str = 'DAILY') -> dict:
+    strategy = str(strategy or 'DAILY').strip().upper()
+    if strategy != 'DAILY':
         return {'ready': False, 'reason': 'UNSUPPORTED_STRATEGY', 'strategy': strategy}
-    if strategy == 'SMC' and not SMC_RUNTIME_ENABLED:
-        return {
-            'ready': False,
-            'reason': 'SMC_DISABLED_PENDING_VALIDATION',
-            'strategy': strategy,
-        }
 
     now = datetime.now(timezone.utc)
 
@@ -1005,93 +947,11 @@ def _build_live_snapshot(symbol: str, strategy: str = 'SMC') -> dict:
                 'tick': tick,
                 'rates': rates,
             }
-    if strategy == 'SMC':
-        last_m5 = rates[-1]
-        try:
-            decision_time = int(last_m5['time']) + 5 * 60
-        except (KeyError, TypeError, IndexError, ValueError):
-            decision_time = int(getattr(last_m5, 'time')) + 5 * 60
-        rates = closed_rates_asof(
-            rates,
-            timeframe_seconds=5 * 60,
-            decision_time=decision_time,
-        )
-        m15_source = mt5.copy_rates_from_pos(
-            symbol, mt5.TIMEFRAME_M15, 0, 121
-        )
-        h1_source = mt5.copy_rates_from_pos(
-            symbol, mt5.TIMEFRAME_H1, 0, 81
-        )
-        h4_source = mt5.copy_rates_from_pos(
-            symbol, mt5.TIMEFRAME_H4, 0, 61
-        )
-        if m15_source is None or h1_source is None or h4_source is None:
-            return {
-                'ready': False,
-                'reason': 'SMC_CLOSED_MTF_RATES_UNAVAILABLE',
-                'strategy': strategy,
-                'tick': tick,
-                'rates': rates,
-                'session': get_session(now.hour),
-            }
-        m15_rates = closed_rates_asof(
-            m15_source,
-            timeframe_seconds=15 * 60,
-            decision_time=decision_time,
-        )
-        h1_rates = closed_rates_asof(
-            h1_source,
-            timeframe_seconds=60 * 60,
-            decision_time=decision_time,
-        )
-        h4_rates = closed_rates_asof(
-            h4_source,
-            timeframe_seconds=4 * 60 * 60,
-            decision_time=decision_time,
-        )
-        if len(rates) < 30 or len(m15_rates) < 30 or len(h1_rates) < 20 or len(h4_rates) < 10:
-            return {
-                'ready': False,
-                'reason': 'SMC_CLOSED_MTF_RATES_INSUFFICIENT',
-                'strategy': strategy,
-                'tick': tick,
-                'rates': rates,
-                'm15_rates': m15_rates,
-                'h1_rates': h1_rates,
-                'h4_rates': h4_rates,
-                'session': get_session(now.hour),
-            }
-        market_as_of = datetime.fromtimestamp(
-            decision_time - mt5_utc_offset,
-            timezone.utc,
-        )
-
     session_name = get_session(market_as_of.hour)
     phase = detect_session_phase(market_as_of.hour, market_as_of.minute)
-    if strategy == 'SMC':
-        regime = detect_market_regime(
-            symbol,
-            rates_m15=m15_rates,
-            rates_h1=h1_rates,
-        )
-        structure = get_market_structure(
-            symbol,
-            rates_h1=h1_rates,
-            rates_h4=h4_rates,
-        )
-        current_price = _get_rate_close(rates[-1])
-        liquidity = get_liquidity_bias(
-            symbol,
-            rates_m15=m15_rates,
-            rates_m5=rates,
-            rates_h1=h1_rates,
-            current_price=current_price,
-            as_of=market_as_of,
-        )
-    else:
-        regime = detect_market_regime(symbol)
-        structure = get_market_structure(symbol)
-        liquidity = get_liquidity_bias(symbol)
+    regime = detect_market_regime(symbol)
+    structure = get_market_structure(symbol)
+    liquidity = get_liquidity_bias(symbol)
     atr = float(calculate_atr(rates) or 0.0)
     current_price = _get_rate_close(rates[-1])
     structure_analysis = analyze_swing_structure(rates, current_price=current_price)
@@ -1100,23 +960,7 @@ def _build_live_snapshot(symbol: str, strategy: str = 'SMC') -> dict:
     stop_timeframe = 'M5'
     structure_rates = rates
     strategy_atr = atr
-    if strategy == 'SMC':
-        stop_timeframe = 'M15'
-        stop_structure_analysis = analyze_swing_structure(
-            m15_rates,
-            current_price=current_price,
-        )
-        stop_structure_atr = float(calculate_atr(m15_rates) or 0.0)
-        if stop_structure_atr <= 0:
-            return {
-                'ready': False,
-                'reason': 'SMC_M15_STOP_ATR_UNAVAILABLE',
-                'strategy': strategy,
-                'tick': tick,
-                'rates': rates,
-                'session': session_name,
-            }
-    elif strategy == 'DAILY':
+    if strategy == 'DAILY':
         h4_rates = (
             mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_H4, 0, 120)
             if mt5 is not None else None
@@ -1219,11 +1063,7 @@ def _build_live_snapshot(symbol: str, strategy: str = 'SMC') -> dict:
             'structure_analysis': structure_analysis,
         }
 
-    entry_readiness = (
-        evaluate_entry_readiness(structure_analysis, entry_price=current_price)
-        if strategy == 'SMC'
-        else {'ready': True, 'reason': 'DAILY_D1_H4_CLOSED_BAR_CONFIRMATION'}
-    )
+    entry_readiness = {'ready': True, 'reason': 'DAILY_D1_H4_CLOSED_BAR_CONFIRMATION'}
     if not entry_readiness.get('ready', False):
         return {
             'ready': False,
@@ -1247,63 +1087,13 @@ def _build_live_snapshot(symbol: str, strategy: str = 'SMC') -> dict:
         rates=rates,
         rates_m15=m15_rates,
     )
-    if strategy == 'SMC':
-        smc_confirmed, entry_grade, smc_details = check_smc_entry_sequence(
-            symbol,
-            signal,
-            rates_h1=h1_rates,
-            rates_m5=rates,
-            rates_m15=m15_rates,
-            higher_timeframe_bias=structure.get('bias'),
-        )
-        if not smc_confirmed:
-            return {
-                'ready': False,
-                'reason': 'SMC_ENTRY_NOT_CONFIRMED',
-                'strategy': strategy,
-                'signal': signal,
-                'tick': tick,
-                'rates': rates,
-                'atr': atr,
-                'market_regime': regime,
-                'session': session_name,
-                'phase': phase,
-                'structure': structure,
-                'structure_analysis': structure_analysis,
-                'smc_details': smc_details,
-                'entry_grade': entry_grade,
-            }
-        current_quote = float(tick.ask if signal == 'BUY' else tick.bid)
-        smc_limit_price = get_smc_retest_limit_price(signal, smc_details)
-        if smc_limit_price is None:
-            return {
-                'ready': False,
-                'reason': 'SMC_RETEST_ZONE_UNAVAILABLE',
-                'strategy': strategy,
-                'signal': signal,
-                'tick': tick,
-                'smc_details': smc_details,
-            }
-        if not is_smc_limit_entry_passive(signal, smc_limit_price, current_quote):
-            return {
-                'ready': False,
-                'reason': 'SMC_LIMIT_PRICE_NOT_PASSIVE',
-                'strategy': strategy,
-                'signal': signal,
-                'tick': tick,
-                'smc_details': smc_details,
-            }
-        live_entry_price = smc_limit_price
-    else:
-        smc_confirmed = True
-        entry_grade = 'DAILY_D1_H4_CONFIRMED'
-        smc_details = {'grade_score': 75.0, 'conditions_met': 3}
-        smc_limit_price = None
+    smc_confirmed = True
+    entry_grade = 'DAILY_D1_H4_CONFIRMED'
+    smc_details = {'grade_score': 75.0, 'conditions_met': 3}
+    smc_limit_price = None
     smc_strength = _smc_strength_from_details(smc_details)
     session_history = get_session_confidence(market_as_of.hour)
     session_score = compute_session_intelligence_score(phase, session_history, signal)
-    if strategy == 'SMC':
-        daily_bias = structure.get('bias', 'NEUTRAL')
     mtf_direction = daily_bias if daily_bias in {'BUY', 'SELL'} else signal
     mtf_strength = 3 if structure.get('mtf_aligned') else 2 if daily_bias in {'BUY', 'SELL'} else 0
 
@@ -1619,7 +1409,7 @@ def _build_live_snapshot(symbol: str, strategy: str = 'SMC') -> dict:
         'loss_limits': loss_limits,
         'balance': balance,
         'entry_price': live_entry_price,
-        'entry_order_type': 'LIMIT' if strategy == 'SMC' else 'MARKET',
+        'entry_order_type': 'MARKET',
         'sl_dist': sl_dist,
         'tp_dist': tp_dist,
         'tp_tiers': adaptive.get('tp_tiers'),
@@ -1636,7 +1426,7 @@ def _select_strategy_snapshot(
     symbol: str,
     snapshot: dict,
     *,
-    recommended_strategy: str = 'SMC',
+    recommended_strategy: str = 'DAILY',
     recommendation_confidence: float = 0.0,
 ) -> dict:
     """Route a valid Daily candidate only through the explicitly enabled path."""
@@ -1644,7 +1434,7 @@ def _select_strategy_snapshot(
         _log_strategy_status('DAILY', 'DISABLED', 'DAILY_RUNTIME_DISABLED')
         return snapshot
 
-    current_strategy = str(snapshot.get('strategy') or 'SMC').upper()
+    current_strategy = str(snapshot.get('strategy') or 'DAILY').upper()
     try:
         recommendation_confidence = float(recommendation_confidence or 0.0)
     except (TypeError, ValueError):
@@ -1655,7 +1445,6 @@ def _select_strategy_snapshot(
         and snapshot.get('reason') in {
             'NO_DIRECTIONAL_SIGNAL',
             'STRUCTURE_NOT_READY',
-            'SMC_DISABLED_PENDING_VALIDATION',
         }
     ) or (
         snapshot.get('ready')
@@ -3206,41 +2995,6 @@ def _run_fer3on_plus4(symbol: str) -> None:
     source_signals = []
     source_status = []
 
-    snapshot = _build_live_snapshot(symbol, strategy="SMC")
-    if snapshot.get("ready") is True:
-        direction = str(snapshot.get("signal") or "").upper()
-        source_entry = float(snapshot.get("entry_price") or 0.0)
-        target = snapshot.get("tp_target_price")
-        if not _smc_snapshot_matches_m15_decision_bar(
-            snapshot,
-            decision_bar_time,
-        ):
-            source_status.append("SMC=WAIT:DECISION_BAR_MISMATCH")
-            print("FER3ON_PLUS4 skipped SMC source: DECISION_BAR_MISMATCH")
-        elif direction in {"BUY", "SELL"} and source_entry > 0 and target:
-            reward_distance = abs(float(target) - source_entry)
-            entry = buy_entry if direction == "BUY" else sell_entry
-            source_signals.append(
-                StrategySignal(
-                    strategy="SMC",
-                    signal=direction,
-                    entry_price=entry,
-                    target_price=(
-                        entry + reward_distance
-                        if direction == "BUY"
-                        else entry - reward_distance
-                    ),
-                    decision_bar_time=bar_time_text,
-                )
-            )
-            source_status.append(f"SMC=SIGNAL:{direction}")
-        else:
-            source_status.append("SMC=WAIT:INVALID_SIGNAL_OR_TARGET")
-    else:
-        source_status.append(
-            f"SMC=WAIT:{snapshot.get('reason', 'NO_RUNTIME_SNAPSHOT')}"
-        )
-
     if IMPULSE_RETEST_RUNTIME_ENABLED:
         impulse, impulse_reason = build_impulse_retest_candidate(
             m15_rates,
@@ -3643,21 +3397,6 @@ def main():
                 time.sleep(CHECK_INTERVAL)
                 continue
 
-            if MT5_AVAILABLE:
-                pending_state = cancel_invalidated_smc_pending_orders(SYMBOL, tick)
-                if not pending_state.get('ok'):
-                    print(
-                        '🛑 SMC_PENDING_MANAGEMENT_BLOCK | '
-                        f"{pending_state.get('reason', 'UNKNOWN')}"
-                    )
-                    time.sleep(CHECK_INTERVAL)
-                    continue
-                if pending_state.get('cancelled'):
-                    print(
-                        f"🧹 SMC_PENDING_INVALIDATED | "
-                        f"cancelled={pending_state['cancelled']}"
-                    )
-
             try:
                 _run_impulse_retest(SYMBOL)
             except Exception as _impulse_retest_error:
@@ -3689,9 +3428,8 @@ def main():
 
             snapshot = _build_live_snapshot(SYMBOL)
             primary_snapshot = snapshot
-            _smc_details = primary_snapshot.get('smc_details') or {}
             _log_strategy_status(
-                'SMC',
+                'DAILY',
                 'READY' if primary_snapshot.get('ready') else 'WAIT',
                 (
                     'PRIMARY_CANDIDATE_READY'
@@ -3700,13 +3438,6 @@ def main():
                 ),
                 bar_time=primary_snapshot.get('decision_bar_time'),
                 signal=primary_snapshot.get('signal'),
-                details=(
-                    f"grade={primary_snapshot.get('entry_grade', 'NONE')};"
-                    f"bos={_smc_details.get('bos', 'N/A')};"
-                    f"retest={_smc_details.get('retest', 'N/A')};"
-                    f"sweep={_smc_details.get('sweep', 'N/A')};"
-                    f"htf_aligned={_smc_details.get('higher_timeframe_aligned', 'N/A')}"
-                ),
             )
             snapshot = _select_strategy_snapshot(SYMBOL, snapshot)
             if snapshot is not primary_snapshot:
@@ -3759,7 +3490,7 @@ def main():
                             rates=snapshot.get('rates'),
                             atr=snapshot.get('atr'),
                             structure_analysis=snapshot.get('structure_analysis'),
-                            strategy=snapshot.get('strategy') or 'SMC',
+                            strategy=snapshot.get('strategy') or 'DAILY',
                         ):
                             log_entry_plan(_zone)
                 except Exception as _zone_err:
@@ -3791,7 +3522,7 @@ def main():
             # =====================================================================
             # 🎯 MULTI-DIMENSIONAL REGIME ANALYZER — تحديد السياق والاستراتيجية
             # =====================================================================
-            recommended_strategy = snapshot.get('strategy', 'SMC')
+            recommended_strategy = snapshot.get('strategy', 'DAILY')
             regime_confidence = 0.5
             regime_params = {}
             
@@ -3812,7 +3543,7 @@ def main():
                             primary_regime=regime_context.primary_regime,
                             recommended_strategy=recommended_strategy,
                             strategy_confidence=regime_confidence,
-                            observed_strategy=snapshot.get('strategy', 'SMC'),
+                            observed_strategy=snapshot.get('strategy', 'DAILY'),
                             session=snapshot.get('session', 'UNKNOWN'),
                         )
                     except Exception as _regime_log_err:
@@ -3824,7 +3555,7 @@ def main():
                 except Exception as e:
                     print(f"⚠️ MULTI_REGIME_ERROR: {e}")
 
-            prior_strategy = str(snapshot.get('strategy') or 'SMC').upper()
+            prior_strategy = str(snapshot.get('strategy') or 'DAILY').upper()
             snapshot = _select_strategy_snapshot(
                 SYMBOL,
                 snapshot,
@@ -3834,7 +3565,7 @@ def main():
             if snapshot.get('strategy') == 'DAILY' and prior_strategy != 'DAILY':
                 print('[STRATEGY_ROUTER] DAILY selected by regime recommendation')
 
-            active_strategy = str(snapshot.get('strategy') or 'SMC').upper()
+            active_strategy = str(snapshot.get('strategy') or 'DAILY').upper()
 
             # [PHASE1E] Convert selected strategy snapshot to SignalSnapshot for tracing/tracking
             # This is non-breaking: both dict and SignalSnapshot exist in parallel
@@ -4112,7 +3843,7 @@ def main():
                             baseline_sl_dist=float(snapshot.get('sl_dist', 0) or 0),
                             baseline_tp_dist=float(snapshot.get('tp_dist', 0) or 0),
                             structure_analysis=snapshot.get('structure_analysis'),
-                            strategy=snapshot.get('strategy') or 'SMC',
+                            strategy=snapshot.get('strategy') or 'DAILY',
                         )
                         log_entry_plan(_ep)
                 except Exception:
@@ -4173,7 +3904,7 @@ def main():
                             'atr': float(snapshot.get('atr', 0) or 0),
                             'regime': snapshot.get('market_regime', 'UNKNOWN'),
                             'session': snapshot.get('session', 'UNKNOWN'),
-                            'strategy': getattr(_cf_ctx, 'strategy', None) or snapshot.get('strategy') or 'SMC',
+                            'strategy': getattr(_cf_ctx, 'strategy', None) or snapshot.get('strategy') or 'DAILY',
                             'confidence': _cf_conf.get('pct') if isinstance(_cf_conf, dict) else _cf_conf,
                             'quality_score': snapshot.get('quality_score', 0),
                             'reject_reason': _cf_rejection_reason,
@@ -4186,12 +3917,12 @@ def main():
                             'sltp_mode': 'ATR_PROFILE',
                             'config_revision': 'recovery_atr_v1',
                             'tp1_rr': float(MULTI_TP_PROFILE.get(
-                                str(getattr(_cf_ctx, 'strategy', None) or snapshot.get('strategy') or 'SMC').upper(),
-                                MULTI_TP_PROFILE.get('SMC', {}),
+                                str(getattr(_cf_ctx, 'strategy', None) or snapshot.get('strategy') or 'DAILY').upper(),
+                                MULTI_TP_PROFILE.get('DAILY', {}),
                             ).get('tp1_rr', 0.0) or 0.0),
                             'tp1_pct': float(MULTI_TP_PROFILE.get(
-                                str(getattr(_cf_ctx, 'strategy', None) or snapshot.get('strategy') or 'SMC').upper(),
-                                MULTI_TP_PROFILE.get('SMC', {}),
+                                str(getattr(_cf_ctx, 'strategy', None) or snapshot.get('strategy') or 'DAILY').upper(),
+                                MULTI_TP_PROFILE.get('DAILY', {}),
                             ).get('tp1_pct', 0.0) or 0.0),
                             'breakeven_buffer_atr': float(BREAKEVEN_BUFFER_ATR),
                             'risk_per_trade_percent': float(RISK_PER_TRADE_PERCENT),
@@ -4219,7 +3950,7 @@ def main():
                     'signal_id': f"hb-{datetime.now(timezone.utc).isoformat()}",
                     'symbol': SYMBOL,
                     'direction': snapshot.get('signal', 'NONE'),
-                    'strategy': snapshot.get('strategy') or 'SMC',
+                    'strategy': snapshot.get('strategy') or 'DAILY',
                     'regime': snapshot.get('market_regime', 'UNKNOWN'),
                     'session': snapshot.get('session', 'UNKNOWN'),
                     'stage': 'AUTHORITY',
@@ -4242,13 +3973,13 @@ def main():
                 # حساب المقاييس الحقيقية من البيانات بدل القيم الوهمية
                 _exec_quality = calculate_execution_quality_score()
                 _regime_fit = calculate_regime_fit_score(
-                    snapshot.get('strategy') or 'SMC',
+                    snapshot.get('strategy') or 'DAILY',
                     snapshot.get('market_regime', 'UNKNOWN')
                 )
                 
                 _oa_eval({
                     'signal_id': f"hb-{datetime.now(timezone.utc).isoformat()}",
-                    'strategy': snapshot.get('strategy') or 'SMC',
+                    'strategy': snapshot.get('strategy') or 'DAILY',
                     'session': snapshot.get('session', 'UNKNOWN'),
                     'regime': snapshot.get('market_regime', 'UNKNOWN'),
                     'edge': float(_oa_conf_pct) / 100.0,
@@ -4279,7 +4010,7 @@ def main():
                         candidate_id=_candidate_id or "",
                         strategy=snapshot.get('decision_context', {}).strategy
                             if hasattr(snapshot.get('decision_context', {}), 'strategy')
-                            else snapshot.get('strategy', 'SMC'),
+                            else snapshot.get('strategy', 'DAILY'),
                         signal=snapshot.get('decision_context', {}).signal
                             if hasattr(snapshot.get('decision_context', {}), 'signal')
                             else snapshot.get('signal', 'NONE'),
@@ -4757,10 +4488,6 @@ def main():
                         ),
                         market_regime=snapshot.get('market_regime'),
                         confidence=snapshot.get('confidence', 1.0),
-                        limit_price=(
-                            snapshot.get('entry_price')
-                            if active_strategy == 'SMC' else None
-                        ),
                     )
                     if request.get('valid') is False:
                         print(
@@ -4769,21 +4496,6 @@ def main():
                         )
                         time.sleep(CHECK_INTERVAL)
                         continue
-                    if active_strategy == 'SMC':
-                        final_rr = _finalized_reward_risk(
-                            request.get('price'),
-                            request.get('sl'),
-                            request.get('tp'),
-                        )
-                        if final_rr < MIN_RR_RATIO:
-                            print(
-                                '🛑 ORDER_BUILD_BLOCKED | '
-                                f'FINALIZED_RR_BELOW_MINIMUM '
-                                f'rr={final_rr:.3f} minimum={MIN_RR_RATIO:.3f}'
-                            )
-                            time.sleep(CHECK_INTERVAL)
-                            continue
-
                     _snap_structure = snapshot.get('structure') or {}
                     _snap_structure_analysis = snapshot.get('structure_analysis') or {}
                     _snap_liquidity = snapshot.get('liquidity') or {}
@@ -4846,7 +4558,7 @@ def main():
                         market_regime=snapshot['market_regime'],
                         atr=snapshot['atr'],
                         session=snapshot['session'],
-                        magic=DAILY_MAGIC if active_strategy == 'DAILY' else SMC_MAGIC,
+                        magic=DAILY_MAGIC,
                         tp_tiers=snapshot.get('tp_tiers'),
                         choch_state=_snap_structure.get('structure', 'UNKNOWN'),
                         choch_strength=_snap_structure_analysis.get('choch_strength', 'WEAK'),
@@ -4896,17 +4608,7 @@ def main():
                         ),
                     )
 
-                    if (
-                        request.get('action') == mt5.TRADE_ACTION_PENDING
-                        and isinstance(result, dict)
-                        and result.get('retcode') == mt5.TRADE_RETCODE_PLACED
-                    ):
-                        print(
-                            '⏳ SMC LIMIT ORDER PLACED | '
-                            f"ticket={result.get('order')} entry={request['price']} "
-                            f"expires={request['expiration']}"
-                        )
-                    elif result is not None and getattr(result, "retcode", None) == mt5.TRADE_RETCODE_DONE:
+                    if result is not None and getattr(result, "retcode", None) == mt5.TRADE_RETCODE_DONE:
                         filled_lot = get_filled_volume(result, request.get('volume', lot))
                         print(f'✅ TRADE OPENED | ticket={result.order} lot={filled_lot}')
                         _register_trade_opened(active_strategy)

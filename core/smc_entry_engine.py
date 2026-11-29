@@ -47,37 +47,6 @@ def should_allow_smc_entry(confirmed, grade):
     return bool(confirmed)
 
 
-def get_smc_retest_limit_price(signal, details):
-    """Choose the directional edge of a confirmed retest zone."""
-    if signal not in {"BUY", "SELL"} or not isinstance(details, dict):
-        return None
-    zone = details.get("zone")
-    if not isinstance(zone, (tuple, list)) or len(zone) != 2:
-        return None
-    try:
-        low, high = (float(zone[0]), float(zone[1]))
-    except (TypeError, ValueError):
-        return None
-    if not math.isfinite(low) or not math.isfinite(high) or low <= 0 or low >= high:
-        return None
-    return low if signal == "BUY" else high
-
-
-def is_smc_limit_entry_passive(signal, entry_price, market_price):
-    try:
-        entry = float(entry_price)
-        market = float(market_price)
-    except (TypeError, ValueError):
-        return False
-    if not math.isfinite(entry) or not math.isfinite(market) or entry <= 0 or market <= 0:
-        return False
-    if signal == "BUY":
-        return entry < market
-    if signal == "SELL":
-        return entry > market
-    return False
-
-
 def _grade_smc(details):
     sweep = bool(details["sweep"])
     bos = bool(details["bos"])

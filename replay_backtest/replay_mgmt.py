@@ -25,7 +25,7 @@ from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import replay
-from replay import (FEED, FAKE, main, OPEN, pendings, trades, skip_reasons,
+from replay import (FEED, FAKE, main, OPEN, trades, skip_reasons,
                     REPLAY, MAGIC, SYMBOL, LOT, SPREAD, COMMISSION_RT, BALANCE,
                     AUTHORITY, decision_to_runtime_format, replay_cooldown,
                     m1_bars_between, manage_bar, d1_trail)
@@ -258,23 +258,6 @@ def run(start_epoch=None, end_epoch=None, logfile=os.path.join(replay.OUT_DIR, "
                 hit = manage_bar(pos, mb)
                 if hit:
                     close_position(pos, hit[0], mb["time"] + 60, hit[1])
-            for po in list(pendings):
-                if mb["time"] >= po["expiry"]:
-                    pendings.remove(po); continue
-                if po["signal"] == "BUY":
-                    if mb["high"] >= po["tp"]:
-                        pendings.remove(po); continue
-                    if mb["low"] <= po["price"]:
-                        fill = min(po["price"], mb["open"])
-                        pendings.remove(po)
-                        OPEN.append(open_position("SMC", "BUY", fill, po["sl"], po["tp"], mb["time"], "LIMIT"))
-                else:
-                    if mb["low"] <= po["tp"]:
-                        pendings.remove(po); continue
-                    if mb["high"] >= po["price"]:
-                        fill = max(po["price"], mb["open"])
-                        pendings.remove(po)
-                        OPEN.append(open_position("SMC", "SELL", fill, po["sl"], po["tp"], mb["time"], "LIMIT"))
             FAKE.clock = mb["time"] + 60   # management instant = this M1 close
             run_management(atr_m, log)
         FAKE.clock = clock
@@ -322,16 +305,9 @@ def run(start_epoch=None, end_epoch=None, logfile=os.path.join(replay.OUT_DIR, "
                         req = main._build_order_request(
                             signal, LOT, snap["sl_dist"], snap["tp_dist"],
                             atr=snap["atr"], strategy=strategy, tick=tick,
-                            limit_price=(snap.get("entry_price")
-                                         if snap.get("entry_order_type") == "LIMIT" else None),
                         )
                     if req is None or req.get("error"):
                         skip_reasons[(strategy, "ORDER_REQUEST_REJECTED")] += 1
-                    elif snap.get("entry_order_type") == "LIMIT":
-                        pendings.append({
-                            "price": req["price"], "sl": req["sl"], "tp": req["tp"],
-                            "signal": signal, "expiry": clock + main.SMC_LIMIT_ORDER_EXPIRY_SECONDS,
-                        })
                     else:
                         entry = float(tick.ask if signal == "BUY" else tick.bid)
                         OPEN.append(open_position(strategy, signal, entry,
