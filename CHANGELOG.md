@@ -7,6 +7,9 @@
 > comments), see `docs/history/FER3ON_FINAL_CHANGELOG.md`. Obsolete
 > point-in-time status and implementation reports have been removed.
 
+## 2026-11-30 (docs only)
+- Added docs/BACKTEST_LOG_2026-11-30.md: Arabic backtest log (consolidated-local vs unified-risk vs consolidated + DAILY M30; DAILY-only 2019-2026). Decision: run consolidated-local unchanged. No code change.
+
 ## [Unreleased] — Trade Audit and Protected Stops
 
 * Label confirmed swing pivots (HH/HL/LH/LL) and record the selected
