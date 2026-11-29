@@ -67,6 +67,19 @@ def _deal_costs(deal):
     }
 
 
+def _history_row_profit(close_ticket, deal_ticket, profit_delta, total_profit):
+    """Profit to store in a trades.csv row.
+
+    When the row is keyed by the closing deal itself (a partial close gets its
+    own row), store that deal's own net profit. Storing the position's
+    cumulative total there counted earlier partial profits twice (once in their
+    own rows, again inside the final row). A position-keyed row keeps the total.
+    """
+    if int(close_ticket) == int(deal_ticket):
+        return float(profit_delta)
+    return float(total_profit)
+
+
 def _decision_id_from_comment(comment):
     token = str(comment or "").rsplit("-", 1)[-1]
     if len(token) != 24 or any(
@@ -779,6 +792,9 @@ def sync_mt5_history(offset_seconds=None):
                 # (has_open_record is False — a manually-opened trade, or one
                 # opened before this bot instance ran).
                 ticket_str = str(close_ticket)
+                row_profit = _history_row_profit(
+                    close_ticket, deal.ticket, profit_delta, total_profit
+                )
                 if has_open_record:
                     upsert_csv_row(
                         HISTORY_FILE,
@@ -787,7 +803,7 @@ def sync_mt5_history(offset_seconds=None):
                         close_ticket,
                         {
                             "result": result,
-                            "profit": round(total_profit, 2),
+                            "profit": round(row_profit, 2),
                             "entry_cost_complete": bool(
                                 summary_event.get("entry_cost_complete")
                             ),
@@ -804,7 +820,7 @@ def sync_mt5_history(offset_seconds=None):
                             "ticket": close_ticket,
                             "signal": trade_type,
                             "lot": round(open_volume or float(deal.volume or 0), 2),
-                            "profit": round(total_profit, 2),
+                            "profit": round(row_profit, 2),
                             "result": result,
                             "strategy": strategy,
                             "session": session,
