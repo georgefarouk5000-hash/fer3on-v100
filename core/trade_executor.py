@@ -843,7 +843,10 @@ def _check_hedge_policy(mt5_module, symbol, current_type, strategy):
         == current_strategy
         for pos in opposite_positions
     )
-    return same_strategy or len(opposite_positions) >= MAX_CROSS_STRATEGY_HEDGES, len(opposite_positions)
+    from core.settings import STRATEGIES_ALLOW_SAME_STRATEGY_OPPOSITE as _OPP_OK
+    if same_strategy and current_strategy not in _OPP_OK:
+        return True, len(opposite_positions)     # IMPULSE_RETEST and others: unchanged
+    return len(opposite_positions) >= MAX_CROSS_STRATEGY_HEDGES, len(opposite_positions)
 
 
 def _check_symbol_direction_limit(mt5_module, symbol, signal, max_open):

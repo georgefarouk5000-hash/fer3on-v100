@@ -13,3 +13,10 @@ Owner wants more trades, high risk kept, no new obstacles, and a testable struct
 
 ## Caveats
 Donchian still uses SL 2 ATR / TP 3R (what the replay tested), not M15 swings. Changing it to swings needs a new replay first.
+
+## Update 11:28 PM (owner: "تمام موافق نفذ")
+1. Limits loosened: MAX_OPEN_TRADES 4 -> 10; max open per strategy 1 -> 3 for DAILY, TSM, PLUS4 (IMPULSE_RETEST stays 1); per-symbol-direction cap 2 -> 10; same-strategy opposite positions allowed for DAILY, TSM, PLUS4 (IMPULSE_RETEST keeps the old block).
+2. Structure timeframe is per strategy: settings.STRUCTURE_STOP_TIMEFRAMES (default M15, env STRUCTURE_STOP_TIMEFRAME_DAILY). Wired for DAILY. TSM/PLUS4 stop and signal share the same M15 candles, IMPULSE untouched, so they are not wired.
+3. Minimum-distance swing rule in core/adaptive_sl_tp_engine.py (param min_swing_distance_atr, default 0 = unchanged for everyone): if the chosen confirmed swing is closer than N x ATR to entry, use the nearest earlier confirmed swing that is far enough; buffer beyond it stays 0.10 ATR (so the stop never touches the swing). DAILY uses settings.STRUCTURE_STOP_MIN_ATR = 1.5. The 1.5 is a CHOICE from replay, not a live constant.
+Replay (2019-2026, entries of DAILY n=1308 and Donchian H1-20 n=1310, M1 first-touch exits, $0.30 spread, 0.01 lot, confirmed 2/2 swings, TP = 2R): see the report. Result in short: M1/M5 stops lose to spread; M15 is the first profitable timeframe; M30/H1 score higher but with wider stops; the minimum-distance rule helps DAILY at M15 (PF 1.08 -> 1.28) and does nothing for Donchian. Swing-touch target did not beat 2R.
+Not changed: Donchian SL/TP (2 ATR / 3R); swing stops for Donchian did not clearly beat it (train PF below 1).

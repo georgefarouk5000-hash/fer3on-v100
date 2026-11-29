@@ -202,15 +202,16 @@ MAX_DAILY_RISK = MAX_DAILY_LOSS_USD
 # V3.5 — OPEN POSITION LIMITS
 # =============================================================================
 
-MAX_OPEN_TRADES = 4
+MAX_OPEN_TRADES = 10   # owner order 2026-11-29 (was 4)
 # FER3ON FINAL [EXPOSURE-2]: all live strategy paths share this same-direction
 # concentration cap, instead of maintaining separate hardcoded values.
 MAX_OPEN_PER_STRATEGY = 1
 MAX_OPEN_SMC   = 1
-MAX_OPEN_DAILY = 1
+MAX_OPEN_DAILY = 3     # owner order 2026-11-29 (was 1)
 MAX_OPEN_IMPULSE_RETEST = 1
-MAX_OPEN_TSM = 1
-MAX_OPEN_FER3ON_PLUS4 = 1
+MAX_OPEN_TSM = 3       # owner order 2026-11-29 (was 1)
+MAX_OPEN_FER3ON_PLUS4 = 3   # owner order 2026-11-29 (was 1)
+STRATEGIES_ALLOW_SAME_STRATEGY_OPPOSITE = ('DAILY', 'TSM', 'FER3ON_PLUS4')  # IMPULSE_RETEST unchanged
 PER_STRATEGY_MAX_OPEN_LIMITS = {
     'SMC': MAX_OPEN_SMC,
     'DAILY': MAX_OPEN_DAILY,
@@ -218,7 +219,7 @@ PER_STRATEGY_MAX_OPEN_LIMITS = {
     'TSM': MAX_OPEN_TSM,
     'FER3ON_PLUS4': MAX_OPEN_FER3ON_PLUS4,
 }
-MAX_OPEN_PER_SYMBOL_DIRECTION = 2
+MAX_OPEN_PER_SYMBOL_DIRECTION = MAX_OPEN_TRADES   # owner order: no extra same-direction obstacle (was 2)
 MAX_SAME_DIRECTION_POSITIONS = MAX_OPEN_PER_SYMBOL_DIRECTION
 ENABLE_CROSS_STRATEGY_HEDGE = True
 MAX_CROSS_STRATEGY_HEDGES = MAX_OPEN_TRADES
@@ -1477,6 +1478,15 @@ GENETIC_EVOLUTION_LIVE_INFLUENCE          = False
 GENETIC_EVOLUTION_MIN_VALID_SAMPLES       = 100
 
 
-# Swing-structure timeframe used for the DAILY stop/target (single setting; default M15).
-# Accepted: M1 M5 M15 M30 H1 H4. IMPULSE_RETEST, TSM and PLUS4 are defined on M15 and are not affected.
-STRUCTURE_STOP_TIMEFRAME                  = os.getenv('STRUCTURE_STOP_TIMEFRAME', 'M15').strip().upper()
+# Swing-structure timeframe for the stop/target, PER STRATEGY (default M15). Accepted: M1 M5 M15 M30 H1 H4.
+# Env override: STRUCTURE_STOP_TIMEFRAME_<STRATEGY>, e.g. STRUCTURE_STOP_TIMEFRAME_DAILY=M30.
+# Wired for DAILY. IMPULSE_RETEST is untouched; TSM and PLUS4 build signal and stop on the same M15 candles.
+STRUCTURE_STOP_TIMEFRAMES = {
+    'DAILY': os.getenv('STRUCTURE_STOP_TIMEFRAME_DAILY', 'M15').strip().upper(),
+}
+# Minimum distance (in ATR of that timeframe) between entry and the swing used for the stop. If the nearest
+# confirmed swing is closer, the nearest EARLIER swing that is far enough is used. Buffer beyond it is the
+# existing 0.10 ATR. 0 disables. DAILY value is a CHOICE from replay (see decision record), not a live constant.
+STRUCTURE_STOP_MIN_ATR = {
+    'DAILY': float(os.getenv('STRUCTURE_STOP_MIN_ATR_DAILY', '1.5')),
+}

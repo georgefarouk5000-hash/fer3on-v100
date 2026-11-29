@@ -936,7 +936,7 @@ def _build_live_snapshot(symbol: str, strategy: str = 'DAILY') -> dict:
     h4_rates = None
     market_as_of = now
     if strategy == 'DAILY':
-        _stop_tf_label, _stop_tf_const = _structure_stop_timeframe()
+        _stop_tf_label, _stop_tf_const = _structure_stop_timeframe(strategy)
         m15_rates = mt5.copy_rates_from_pos(
             symbol, _stop_tf_const, 1, 121
         ) if mt5 is not None else None
@@ -1202,6 +1202,7 @@ def _build_live_snapshot(symbol: str, strategy: str = 'DAILY') -> dict:
         structure_atr=stop_structure_atr,
         stop_timeframe=stop_timeframe,
         require_structural_stop=True,
+        min_swing_distance_atr=float(_STRUCT_MIN_ATR.get(str(strategy).upper(), 0.0)),
     )
     if not adaptive.get('stop_valid', False):
         print(
@@ -3157,11 +3158,17 @@ def _run_fer3on_plus4(symbol: str) -> None:
     )
 
 
-def _structure_stop_timeframe():
+try:
+    from core.settings import STRUCTURE_STOP_MIN_ATR as _STRUCT_MIN_ATR
+except Exception:  # pragma: no cover
+    _STRUCT_MIN_ATR = {}
+
+
+def _structure_stop_timeframe(strategy='DAILY'):
     """(label, MT5 constant) of the swing-structure timeframe used for the DAILY stop/target.
     One setting, settings.STRUCTURE_STOP_TIMEFRAME (default M15). Unknown value falls back to M15."""
     from core import settings as _st
-    label = str(getattr(_st, 'STRUCTURE_STOP_TIMEFRAME', 'M15') or 'M15').strip().upper()
+    label = str((getattr(_st, 'STRUCTURE_STOP_TIMEFRAMES', {}) or {}).get(str(strategy).upper(), 'M15') or 'M15').strip().upper()
     table = {'M1': 'TIMEFRAME_M1', 'M5': 'TIMEFRAME_M5', 'M15': 'TIMEFRAME_M15', 'M30': 'TIMEFRAME_M30',
              'H1': 'TIMEFRAME_H1', 'H4': 'TIMEFRAME_H4'}
     name = table.get(label)

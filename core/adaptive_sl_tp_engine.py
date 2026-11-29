@@ -233,6 +233,7 @@ def calculate_adaptive_sl_tp(
     structure_atr: Optional[float] = None,
     stop_timeframe: Optional[str] = None,
     require_structural_stop: bool = False,
+    min_swing_distance_atr: float = 0.0,
     final_brain: Optional[Any] = None,
     strategy_dna: Optional[Any] = None,
     exposure_modifier: float = 1.0,
@@ -506,6 +507,29 @@ def calculate_adaptive_sl_tp(
         stop_valid = False
         stop_reason = "REQUIRED_STRUCTURE_STOP_UNAVAILABLE"
         stop_selection_reason = "NO_STRUCTURE_DATA_ON_REQUIRED_TIMEFRAME"
+
+    # Minimum-distance rule (default off, DAILY sets it): a swing too close to entry makes a stop that
+    # normal noise reaches. Use the nearest earlier confirmed swing that is at least N x ATR away.
+    if (
+        selected_swing is not None
+        and float(min_swing_distance_atr or 0.0) > 0
+        and signal_dir in {"BUY", "SELL"}
+        and entry > 0
+        and structure_atr_value > 0
+    ):
+        _min_dist = float(min_swing_distance_atr) * structure_atr_value
+        _key = "swing_low" if signal_dir == "BUY" else "swing_high"
+        if abs(entry - selected_swing) < _min_dist:
+            _far = [
+                lvl for lvl in _structure_levels(stop_context, _key)
+                if (lvl < entry if signal_dir == "BUY" else lvl > entry)
+                and abs(entry - lvl) >= _min_dist
+            ]
+            if _far:
+                selected_swing = max(_far) if signal_dir == "BUY" else min(_far)
+                selected_anchor = _structure_anchor(stop_context, _key, selected_swing)
+                stop_selection_reason = "MIN_DISTANCE_EARLIER_CONFIRMED_SWING"
+                structure_candidates["swing"] = abs(entry - selected_swing)
 
     if require_structural_stop and not stop_valid and selected_swing is None:
         selected_source = "unavailable"
