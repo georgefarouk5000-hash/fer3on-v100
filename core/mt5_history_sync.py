@@ -113,6 +113,7 @@ def _build_position_summaries(deals):
             "close_deal_tickets": [],
             "open_time": None,
             "close_time": None,
+            "open_type": None,
         })
         costs = _deal_costs(deal)
         deal_net = sum(costs.values())
@@ -123,6 +124,10 @@ def _build_position_summaries(deals):
         entry = getattr(deal, "entry", None)
         volume = float(getattr(deal, "volume", 0.0) or 0.0)
         if entry == 0:
+            if summary["open_type"] is None:
+                # The opening deal's type IS the position direction
+                # (DEAL_TYPE_BUY=0 -> BUY, DEAL_TYPE_SELL=1 -> SELL).
+                summary["open_type"] = int(getattr(deal, "type", 0) or 0)
             summary["open_volume"] += volume
             summary["opening_cost"] += deal_net
             summary["open_price_volume"] += (
@@ -589,9 +594,22 @@ def sync_mt5_history(offset_seconds=None):
                 if deal.ticket in mt5_existing_tickets:
                     continue
 
-                trade_type = "BUY"
-                if deal.type == 1:
-                    trade_type = "SELL"
+                # DIRECTION FIX: label the trade from the OPENING deal's type
+                # (the position's real direction), looked up by position_id --
+                # the same link open_price_by_position above already uses. The
+                # closing deal this loop iterates carries the OPPOSITE type of
+                # the position (closing a BUY position emits a SELL deal), so
+                # the old code (label taken from the closing deal.type)
+                # inverted every BUY/SELL label it wrote.
+                _open_type = position_summaries.get(
+                    int(getattr(deal, "position_id", 0) or 0), {}
+                ).get("open_type")
+                if _open_type is not None:
+                    trade_type = "SELL" if _open_type == 1 else "BUY"
+                else:
+                    # Fallback when the opening deal is outside the fetched
+                    # history window: the closing deal's type inverted.
+                    trade_type = "SELL" if deal.type == 0 else "BUY"
 
                 identity = resolve_trade_identity(magic=getattr(deal, "magic", 0))
                 strategy = str(identity.get("strategy") or "UNKNOWN")
