@@ -26,3 +26,6 @@ DAILY structure timeframe default is now M30 (STRUCTURE_STOP_TIMEFRAMES["DAILY"]
 Replay with DAILY live-path TP (nearest same-timeframe swing between 1.5R and 3.2R, else fallback RR 2.8 = median live DAILY RR, a CHOICE), 2019-2026, 0.01 lot, $0.30 spread, PF$ (train 2019-22 / test 2023-26):
 M15 min1.5 1.26 (0.97/1.38), median stop $8.5; M30 min1.5 1.34 (1.11/1.43), median stop $13.4; H1 min1.5 1.36 (1.04/1.49), $17.5. H1 gets 83% of its profit from 2025-26 and SELL loses (0.86); M30 is the most even across years (SELL 1.08).
 Caveats: clean 2/2 pivot replay, not the live swing list; unmanaged exits; variants tried.
+
+## Update 12:16 AM 2026-11-30 (owner: "رجعه")
+DAILY structure timeframe default reverted to M15 (min distance stays 1.5 ATR). M30 and H1 remain available with STRUCTURE_STOP_TIMEFRAME_DAILY. Reason: in the live-logic 5.5-month portfolio replay M15 did better than M30 for DAILY (the live code picks the protected swing, so stops are wider than in the clean-pivot replay). Long-history M15 vs M30 replay still running; results go in the report.

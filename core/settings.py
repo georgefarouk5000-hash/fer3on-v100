@@ -1478,11 +1478,11 @@ GENETIC_EVOLUTION_LIVE_INFLUENCE          = False
 GENETIC_EVOLUTION_MIN_VALID_SAMPLES       = 100
 
 
-# Swing-structure timeframe for the stop/target, PER STRATEGY (DAILY = M30 by owner order 2026-11-29; other strategies fall back to M15). Accepted: M1 M5 M15 M30 H1 H4.
+# Swing-structure timeframe for the stop/target, PER STRATEGY (DAILY = M15 again by owner order 2026-11-30; other strategies fall back to M15). Accepted: M1 M5 M15 M30 H1 H4.
 # Env override: STRUCTURE_STOP_TIMEFRAME_<STRATEGY>, e.g. STRUCTURE_STOP_TIMEFRAME_DAILY=M30.
 # Wired for DAILY. IMPULSE_RETEST is untouched; TSM and PLUS4 build signal and stop on the same M15 candles.
 STRUCTURE_STOP_TIMEFRAMES = {
-    'DAILY': os.getenv('STRUCTURE_STOP_TIMEFRAME_DAILY', 'M30').strip().upper(),
+    'DAILY': os.getenv('STRUCTURE_STOP_TIMEFRAME_DAILY', 'M15').strip().upper(),
 }
 # Minimum distance (in ATR of that timeframe) between entry and the swing used for the stop. If the nearest
 # confirmed swing is closer, the nearest EARLIER swing that is far enough is used. Buffer beyond it is the

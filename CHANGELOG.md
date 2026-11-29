@@ -9,7 +9,7 @@
 
 ## [Unreleased] — Trade Audit and Protected Stops
 
-* Limits loosened (10 open, 3 per strategy except IMPULSE_RETEST, opposite positions allowed), per-strategy structure timeframe (`STRUCTURE_STOP_TIMEFRAMES`, DAILY = M30), and a minimum-distance swing rule for the DAILY stop (`STRUCTURE_STOP_MIN_ATR`). Local, not pushed.
+* Limits loosened (10 open, 3 per strategy except IMPULSE_RETEST, opposite positions allowed), per-strategy structure timeframe (`STRUCTURE_STOP_TIMEFRAMES`, DAILY = M15; M30 was the default for a short time on 2026-11-29 and was reverted on 2026-11-30), and a minimum-distance swing rule for the DAILY stop (`STRUCTURE_STOP_MIN_ATR`). Local, not pushed.
 
 * Blocked-signal log with hypothetical outcomes (`core/unified_risk.py`) and one setting `STRUCTURE_STOP_TIMEFRAME` (default M15) for the DAILY structural stop. Local branch, not pushed. See `docs/DECISION_RECORD_UNIFIED_RISK_2026-11-29.md`.
 

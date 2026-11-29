@@ -100,15 +100,17 @@ def test_sell_gets_same_adx_block_log_mirrored(tmp_path, monkeypatch):
     assert rec["direction"] == "SELL" and rec["tp"] < rec["entry"] < rec["sl"]
 
 
-def test_structure_stop_timeframe_is_per_strategy_daily_m30():
+def test_structure_stop_timeframe_is_per_strategy_daily_m15():
     import main
     from core import settings as st
     original, saved = main.mt5, dict(st.STRUCTURE_STOP_TIMEFRAMES)
     main.mt5 = types.SimpleNamespace(TIMEFRAME_M15=15, TIMEFRAME_M30=30, TIMEFRAME_H1=16385, TIMEFRAME_M5=5)
     try:
-        assert st.STRUCTURE_STOP_TIMEFRAMES["DAILY"] == "M30"            # owner order: DAILY on M30
+        assert st.STRUCTURE_STOP_TIMEFRAMES["DAILY"] == "M15"            # owner order 2026-11-30: DAILY back on M15
         assert st.STRUCTURE_STOP_MIN_ATR["DAILY"] == 1.5
-        assert main._structure_stop_timeframe("DAILY") == ("M30", 30)
+        assert main._structure_stop_timeframe("DAILY") == ("M15", 15)
+        st.STRUCTURE_STOP_TIMEFRAMES["DAILY"] = "M30"
+        assert main._structure_stop_timeframe("DAILY") == ("M30", 30)         # M30 stays available via setting
         assert main._structure_stop_timeframe("UNLISTED") == ("M15", 15)       # default M15
         st.STRUCTURE_STOP_TIMEFRAMES["DAILY"] = "H1"
         assert main._structure_stop_timeframe("DAILY") == ("H1", 16385)
