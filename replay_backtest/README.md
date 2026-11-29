@@ -54,6 +54,10 @@ for n in $(seq 0 11); do python3 replay_backtest/run_chunk_mgmt.py $n 12; done
 #   v1 = no TP ladder (BE + trailing)        v2 = no ladder, no BE
 #   v3 = ladder + BE, no trailing            v4 = ladder with fractional
 #        partials ("as designed", no 0.01-step degeneracy)
+#   v6 = BE@2R     v7 = trail ATR x2     v8 = both
+#   v9 = per-strategy mix (SMC BE@1R+trail x2, DAILY BE@2R+trail x2, IMPULSE BE@1R no trail)
+#   v10 = same but IMPULSE unmanaged (see MIX_CFG in replay_mgmt.py)
+#   note: BE lives inside update_position_trailing, so skipping trailing skips BE too
 for n in $(seq 0 11); do FER3ON_VARIANT=v1 python3 replay_backtest/run_chunk_mgmt.py $n 12; done
 
 python3 replay_backtest/analyze_results.py

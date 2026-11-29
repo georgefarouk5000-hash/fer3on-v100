@@ -92,3 +92,38 @@ where replay takes ~160. Exit management is not the difference.
 - Best configuration tested: no exit management at all. Every managed
   variant is worse; the full live stack costs $1,548.10 over 23 months at
   minimum lot. Nothing in the trading code was changed by this campaign.
+
+## 2026-11-29 - BE / trailing variants and per-strategy mix
+
+Same data, costs, 0.01 lot, min-lot-fixed tp_monitor (c232903, ladder is a no-op at 0.01 lot). Spread-only net, start $1,000. Zero management errors in all runs.
+
+| Config | Trades | WR | PF | Net | Net +$7/lot comm | Trough |
+|---|---|---|---|---|---|---|
+| Unmanaged | 1654 | 29.6% | 1.05 | +$922.57 | +$806.79 | $834.71 |
+| Managed on main (BE@1R, trail as-is) | 1724 | - | 0.99 | -$91.97 | -$212.65 | $774.69 |
+| v6 BE@2R, trail as-is | 1678 | - | 1.04 | +$672.61 | +$555.15 | $924.82 |
+| v7 BE@1R, trail ATR x2 | 1723 | - | 1.01 | +$109.72 | -$10.89 | $896.23 |
+| v8 BE@2R + trail x2 | 1678 | 33.8% | 1.04 | +$727.95 | +$610.49 | $965.36 |
+| v9 mix: SMC BE@1R+trail x2, DAILY BE@2R+trail x2, IMPULSE BE@1R no trail | 1706 | 44.5% | 0.98 | -$266.92 | -$386.34 | $478.00 |
+| v10 mix: same as v9 but IMPULSE unmanaged | 1683 | 36.3% | 1.06 | +$908.29 | +$790.48 | $876.30 |
+
+Per strategy (spread-only net):
+
+| | Unmanaged | v8 | v9 | v10 |
+|---|---|---|---|---|
+| SMC | +$128.79 | +$148.32 | +$260.46 | +$134.86 |
+| DAILY | +$320.14 | +$205.45 | +$223.94 | +$245.60 |
+| IMPULSE_RETEST | +$473.64 | +$374.18 | -$751.32 | +$527.83 |
+
+(v7 alone, run separately: SMC +$367.32, PF 1.13. v6 alone: IMPULSE +$401.18.)
+
+Findings:
+- BE trigger +1R -> +2R is worth about +$765 on its own. Early BE scratches runners.
+- No managed config beats unmanaged. Best single global config is v8 (+$727.95, shallower trough).
+- v10 ties unmanaged (-$14) with a slightly shallower trough ($876 vs $835). Management adds no money at 0.01 lot.
+- Separate-run gains do not add up in one run: SMC's +$367 under v7 became +$135 in v10 because strategies share position slots.
+- IMPULSE with BE@1R (+$0.50 buffer) and no trailing is the worst IMPULSE setting: TP exits fall from 229 to 150 (-$751).
+
+Correction: an earlier "BE only, no trailing" figure (+$512 for IMPULSE) was wrong. The BE stage lives inside update_position_trailing, so the variant that skipped trailing also skipped BE; the +$512 was effectively unmanaged IMPULSE.
+
+The v9/v10 mixes are not expressible in current settings (BREAK_EVEN_R1 and trailing are global). Harness-only hypotheticals (MIX_CFG in replay_mgmt.py).

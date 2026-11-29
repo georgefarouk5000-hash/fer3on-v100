@@ -49,6 +49,48 @@ if VARIANT == "v2":
     if "core.position_trailing" in sys.modules:
         sys.modules["core.position_trailing"].BREAK_EVEN_ENABLED = False
 
+# v9 = per-strategy MIX: SMC BE@1R + trail x2; DAILY BE@2R + trail x2;
+#      IMPULSE_RETEST BE@1R, NO trailing (distance inflated so Stage 2 never
+#      moves the SL). NOT expressible in current settings (BREAK_EVEN_R1 is
+#      global) - harness-only hypothetical.
+MIX_CFG = {"SMC": {"be_r1": 1.0, "trail": True},
+           "DAILY": {"be_r1": 2.0, "trail": True},
+           "IMPULSE_RETEST": {"be_r1": 1.0, "trail": False}}
+
+def mix_trailing(symbol, atr):
+    import core.position_trailing as pt
+    from core.trade_identity import strategy_from_magic
+    allpos = FAKE.positions
+    groups = {}
+    for p in allpos:
+        groups.setdefault(strategy_from_magic(p.magic, default="SMC"), []).append(p)
+    for strat, cfg in MIX_CFG.items():
+        if VARIANT == "v10" and strat == "IMPULSE_RETEST":
+            continue  # v10: IMPULSE unmanaged (no BE, no trail)
+        poslist = groups.get(strat)
+        if not poslist:
+            continue
+        pt.BREAK_EVEN_R1 = cfg["be_r1"]
+        if cfg["trail"]:
+            pt.TRAILING_BASE_ATR_MULT = {"SMC": 3.0, "DAILY": 4.0, "TSM": 3.0}
+            pt.ATR_TRAIL_MULT = 2.0
+            pt.MAX_SL_DISTANCE_DOLLARS = 15
+        else:
+            pt.ATR_TRAIL_MULT = 1e9
+            pt.MAX_SL_DISTANCE_DOLLARS = 1e9
+        FAKE.positions = poslist
+        pt.update_position_trailing(symbol, atr)
+    FAKE.positions = allpos
+
+# v6 = BE trigger at +2R (instead of +1R), trailing as-is
+# v7 = BE as-is, trailing ATR multiples doubled (SMC 3.0, DAILY 4.0, fallback 2.0)
+# v8 = both loosened
+if VARIANT in ("v6", "v8"):
+    _settings.BREAK_EVEN_R1 = 2.0
+if VARIANT in ("v7", "v8"):
+    _settings.TRAILING_BASE_ATR_MULT = {"SMC": 3.0, "DAILY": 4.0, "TSM": 3.0}
+    _settings.ATR_TRAIL_MULT = 2.0
+
 from execution.multi_tp import (compute_tp_prices, register_tp_ladder,
                                 get_registered_ladder, next_pending_target,
                                 forget_ticket)
@@ -171,7 +213,12 @@ def close_position(pos, exit_price, exit_time, reason):
 # ---------------------------------------------------------------- management cycle
 def run_management(atr, log):
     with contextlib.redirect_stdout(log):
-        if VARIANT != "v3":
+        if VARIANT in ("v9", "v10"):
+            try:
+                mix_trailing(SYMBOL, atr)
+            except Exception as e:
+                mgmt_errors.append(("TRAIL", repr(e)))
+        elif VARIANT != "v3":
             try:
                 update_position_trailing(SYMBOL, atr)
             except Exception as e:
