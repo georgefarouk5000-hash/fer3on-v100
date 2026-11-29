@@ -20,3 +20,9 @@ Donchian still uses SL 2 ATR / TP 3R (what the replay tested), not M15 swings. C
 3. Minimum-distance swing rule in core/adaptive_sl_tp_engine.py (param min_swing_distance_atr, default 0 = unchanged for everyone): if the chosen confirmed swing is closer than N x ATR to entry, use the nearest earlier confirmed swing that is far enough; buffer beyond it stays 0.10 ATR (so the stop never touches the swing). DAILY uses settings.STRUCTURE_STOP_MIN_ATR = 1.5. The 1.5 is a CHOICE from replay, not a live constant.
 Replay (2019-2026, entries of DAILY n=1308 and Donchian H1-20 n=1310, M1 first-touch exits, $0.30 spread, 0.01 lot, confirmed 2/2 swings, TP = 2R): see the report. Result in short: M1/M5 stops lose to spread; M15 is the first profitable timeframe; M30/H1 score higher but with wider stops; the minimum-distance rule helps DAILY at M15 (PF 1.08 -> 1.28) and does nothing for Donchian. Swing-touch target did not beat 2R.
 Not changed: Donchian SL/TP (2 ATR / 3R); swing stops for Donchian did not clearly beat it (train PF below 1).
+
+## Update 11:35 PM (owner: "خليه m 30 وارفع")
+DAILY structure timeframe default is now M30 (STRUCTURE_STOP_TIMEFRAMES["DAILY"]="M30"), min distance stays 1.5 ATR. Other strategies keep the M15 fallback. Back to M15 = env STRUCTURE_STOP_TIMEFRAME_DAILY=M15.
+Replay with DAILY live-path TP (nearest same-timeframe swing between 1.5R and 3.2R, else fallback RR 2.8 = median live DAILY RR, a CHOICE), 2019-2026, 0.01 lot, $0.30 spread, PF$ (train 2019-22 / test 2023-26):
+M15 min1.5 1.26 (0.97/1.38), median stop $8.5; M30 min1.5 1.34 (1.11/1.43), median stop $13.4; H1 min1.5 1.36 (1.04/1.49), $17.5. H1 gets 83% of its profit from 2025-26 and SELL loses (0.86); M30 is the most even across years (SELL 1.08).
+Caveats: clean 2/2 pivot replay, not the live swing list; unmanaged exits; variants tried.
