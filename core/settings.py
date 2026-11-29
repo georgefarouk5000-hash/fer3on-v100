@@ -266,6 +266,7 @@ IMPULSE_RETEST_MAGIC = 8001
 TSM_MAGIC = 9001
 LEGACY_BOS_MAGIC = 10001
 FER3ON_PLUS4_MAGIC = 10002
+DONCHIAN_MAGIC = 11001
 # AUDIT FIX [RECOVERY_MAGIC/SURVIVAL_MAGIC]: RECOVERY and SURVIVAL had no
 # registered magic numbers even though core/recovery_engine.py,
 # core/survival_intelligence.py, core/meta_ai_orchestrator.py,
@@ -1464,6 +1465,14 @@ DAILY_PROFIT_LOCK_DOLLARS                 = 30.0   # Profit Lock: حماية ر�
 DAILY_SURVIVAL_AFTER_LOSSES               = 2      # خسارتان متتاليتان → SURVIVAL
 DAILY_STATE_MACHINE_ENABLED               = True
 DAILY_RUNTIME_ENABLED                     = True
+
+# Donchian breakout module: isolated, DISABLED until explicitly enabled by the owner.
+DONCHIAN_RUNTIME_ENABLED                  = os.getenv('DONCHIAN_RUNTIME_ENABLED', '1').strip() == '1'
+DONCHIAN_TOTAL_RISK_PCT                   = 2.0
+# Symmetric (BUY+SELL) Donchian H1-20 DEMO trial (core/donchian/runtime.py). Replay evidence only.
+DONCHIAN_TRIAL_RISK_PCT                   = 5.0    # % of balance per trade
+DONCHIAN_TRIAL_HALT_LOSS_USD              = 300.0  # stop new entries when realized trial P&L <= -this
+DONCHIAN_TRIAL_MAX_LOT                    = 0.20
 
 # Genetic evolution is research-only until it is backed by attributed,
 # out-of-sample results and an explicit promotion review.
