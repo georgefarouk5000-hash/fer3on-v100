@@ -885,6 +885,15 @@ def _build_order_request(
             tp = round(price + tp_dist, 5)
         if not is_smc_limit_entry_passive(signal, price, current_price):
             return {'valid': False, 'reason': 'SMC_LIMIT_PRICE_NO_LONGER_PASSIVE'}
+        # MT5 reads pending-order expiration on the broker SERVER clock, not UTC.
+        # A UTC epoch + 15 min is already in the past on a UTC+2/+3 server
+        # (retcode 10022 Invalid expiration). Shift by the tick-inferred offset.
+        server_offset = infer_mt5_utc_offset_seconds(tick)
+        if server_offset is None:
+            return {'valid': False, 'reason': 'SMC_PENDING_SERVER_TIME_UNKNOWN'}
+        pending_expiration = (
+            int(time.time()) + int(server_offset) + SMC_LIMIT_ORDER_EXPIRY_SECONDS
+        )
     elif str(signal).upper() == 'SELL':
         order_type = mt5.ORDER_TYPE_SELL
         price = float(getattr(tick, 'bid', 0.0) or 0.0)
@@ -944,7 +953,7 @@ def _build_order_request(
         ),
         'type_filling': filling,
         **(
-            {'expiration': int(time.time()) + SMC_LIMIT_ORDER_EXPIRY_SECONDS}
+            {'expiration': pending_expiration}
             if is_pending else {}
         ),
     }
