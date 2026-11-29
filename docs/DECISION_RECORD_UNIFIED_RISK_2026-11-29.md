@@ -29,3 +29,6 @@ Caveats: clean 2/2 pivot replay, not the live swing list; unmanaged exits; varia
 
 ## Update 12:16 AM 2026-11-30 (owner: "رجعه")
 DAILY structure timeframe default reverted to M15 (min distance stays 1.5 ATR). M30 and H1 remain available with STRUCTURE_STOP_TIMEFRAME_DAILY. Reason: in the live-logic 5.5-month portfolio replay M15 did better than M30 for DAILY (the live code picks the protected swing, so stops are wider than in the clean-pivot replay). Long-history M15 vs M30 replay still running; results go in the report.
+
+## Update 1:31 AM 2026-11-30 (owner: "نفذ 30 وارفعه")
+DAILY structure timeframe default set back to M30 (min distance 1.5 ATR). M15 and H1 remain available with STRUCTURE_STOP_TIMEFRAME_DAILY. Reason: DAILY-only replay 2019-2026 with live logic: M30 n=1157 net +$4112 PF 1.35 (train 1.15, test 1.43) vs M15 n=1259 +$2431 PF 1.22 (train 1.02, test 1.29); M30 better in 7 of 8 years. The 5.5-month all-strategy replay favoured M15 (+$218 vs -$27) but has only about 70 DAILY trades. Caveats: SL/TP + D1 trail only, gold uptrend 2024-26 supplies most profit.
