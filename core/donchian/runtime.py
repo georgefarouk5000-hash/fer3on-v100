@@ -10,7 +10,8 @@ SL = 2*ATR(14), TP = 3R, market order, one open position at a time. Symmetric: n
 direction is blocked.
 
 Switches, all must allow trading:
-  settings.DONCHIAN_RUNTIME_ENABLED  (False by default)
+  settings.DONCHIAN_RUNTIME_ENABLED  (True by default)
+  D1 ADX(14) must be rising (last closed D1 bar vs the one before), BUY and SELL alike
   file  data/DONCHIAN_STOP           (create it to stop new entries at once)
   automatic halt when realized P&L of this magic since trial start <= -DONCHIAN_HALT_LOSS_USD
 Open positions are never closed by this module; they keep their broker SL/TP.
@@ -22,7 +23,7 @@ import os
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Optional
 
-from core.donchian.signal import atr, donchian_signal, lot_size
+from core.donchian.signal import atr, d1_adx_rising, donchian_signal, lot_size
 
 LOG_PATH = "data/analytics/donchian/events.jsonl"
 STATE_PATH = "data/analytics/donchian/state.json"
@@ -97,6 +98,18 @@ def run_donchian(symbol: str, mt5, cfg: dict, balance_fn: Callable[[], Optional[
     direction = sig["direction"]  # "BUY" or "SELL", both traded
     base = {"bar_time": bar_time, "direction": direction, "channel_high": sig["channel_high"],
             "channel_low": sig["channel_low"], "sl_dist": round(sig["sl_dist"], 3)}
+
+    # D1 ADX-rising gate (symmetric: applies to BUY and SELL alike). Fails closed.
+    d1 = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_D1, 1, 300)  # closed D1 bars only
+    d1_bars = None if d1 is None else [
+        {"high": float(r["high"]), "low": float(r["low"]), "close": float(r["close"])} for r in d1]
+    rising = d1_adx_rising(d1_bars)
+    if rising is None:
+        _log("BLOCKED", reason="D1_ADX_UNAVAILABLE_FAIL_CLOSED", **base)
+        return None
+    if not rising:
+        _log("SKIP", reason="D1_ADX_NOT_RISING", **base)
+        return None
 
     if os.path.exists(STOP_FILE):
         _log("BLOCKED", reason="STOP_FILE_PRESENT", **base)

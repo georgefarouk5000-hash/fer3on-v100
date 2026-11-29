@@ -9,6 +9,8 @@
 
 ## [Unreleased] — Trade Audit and Protected Stops
 
+* Donchian demo module: new entries need a rising D1 ADX(14) (BUY and SELL alike, fail closed). Enabled by default. See `docs/DECISION_RECORD_DONCHIAN_ADX_GATE_2026-11-29.md`.
+
 * Label confirmed swing pivots (HH/HL/LH/LL) and record the selected
   protected swing, stop buffer, and selection/fallback reason.
 * Correlate a decision, each MT5 send attempt, the execution result, and
