@@ -8,8 +8,11 @@ from core.mt5_time import (
     describe_mt5_tick,
     infer_mt5_utc_offset_seconds,
     mt5_timestamp_to_utc,
+    mt5_tick_time_fields,
+    server_epoch_to_utc,
+    UNRESOLVED,
 )
-from core.mt5_history_sync import _mt5_datetime_utc
+from core.mt5_history_sync import _mt5_datetime_utc, _mt5_time_offset_seconds
 
 
 def test_infers_live_two_hour_mt5_offset():
@@ -55,11 +58,128 @@ def test_formats_raw_mt5_epoch_as_corrected_utc():
     )
 
 
-def test_history_sync_converts_broker_time_to_utc():
-    utc_now = datetime(2026, 11, 12, 11, 20, 42, tzinfo=timezone.utc)
-    raw_mt5_time = int(utc_now.timestamp()) + 2 * 60 * 60
+@pytest.mark.parametrize(
+    "server_time",
+    [
+        datetime(2026, 3, 8, 0, 0, tzinfo=timezone.utc),
+        datetime(2026, 3, 29, 23, 59, tzinfo=timezone.utc),
+        datetime(2026, 10, 25, 0, 0, tzinfo=timezone.utc),
+        datetime(2026, 11, 1, 23, 59, tzinfo=timezone.utc),
+        datetime(2025, 3, 9, 0, 0, tzinfo=timezone.utc),
+        datetime(2025, 3, 30, 23, 59, tzinfo=timezone.utc),
+        datetime(2025, 10, 26, 0, 0, tzinfo=timezone.utc),
+        datetime(2025, 11, 2, 23, 59, tzinfo=timezone.utc),
+        datetime(2027, 3, 14, 0, 0, tzinfo=timezone.utc),
+        datetime(2027, 3, 28, 23, 59, tzinfo=timezone.utc),
+        datetime(2027, 10, 31, 0, 0, tzinfo=timezone.utc),
+        datetime(2027, 11, 7, 23, 59, tzinfo=timezone.utc),
+    ],
+)
+def test_server_epoch_is_unresolved_inside_dst_uncertainty_windows(server_time):
+    assert server_epoch_to_utc(server_time.timestamp()) == UNRESOLVED
 
-    assert _mt5_datetime_utc(raw_mt5_time, 2 * 60 * 60) == utc_now
+
+def test_server_epoch_uses_unverified_offset_outside_dst_windows():
+    server_time = datetime(2026, 7, 15, 12, 0, tzinfo=timezone.utc)
+
+    assert server_epoch_to_utc(server_time.timestamp()) == datetime(
+        2026, 7, 15, 9, 0, tzinfo=timezone.utc
+    )
+
+
+@pytest.mark.parametrize(
+    "server_time, expected_utc",
+    [
+        (
+            datetime(2025, 7, 15, 12, 0, tzinfo=timezone.utc),
+            datetime(2025, 7, 15, 9, 0, tzinfo=timezone.utc),
+        ),
+        (
+            datetime(2027, 7, 15, 12, 0, tzinfo=timezone.utc),
+            datetime(2027, 7, 15, 9, 0, tzinfo=timezone.utc),
+        ),
+        (
+            datetime(2025, 1, 15, 12, 0, tzinfo=timezone.utc),
+            datetime(2025, 1, 15, 10, 0, tzinfo=timezone.utc),
+        ),
+        (
+            datetime(2027, 1, 15, 12, 0, tzinfo=timezone.utc),
+            datetime(2027, 1, 15, 10, 0, tzinfo=timezone.utc),
+        ),
+    ],
+)
+def test_server_epoch_uses_assumed_offset_for_multiple_years(
+    server_time, expected_utc
+):
+    assert server_epoch_to_utc(server_time.timestamp()) == expected_utc
+
+
+def test_history_sync_uses_server_offset_instead_of_zero():
+    server_time = datetime(2026, 11, 12, 11, 20, 42, tzinfo=timezone.utc)
+    converted = _mt5_datetime_utc(server_time.timestamp(), offset_seconds=0)
+
+    assert converted == datetime(2026, 11, 12, 9, 20, 42, tzinfo=timezone.utc)
+    assert _mt5_time_offset_seconds(server_time.timestamp(), converted) == 7200
+
+
+def test_history_sync_keeps_dst_uncertainty_unresolved():
+    server_time = datetime(2026, 3, 15, 11, 20, 42, tzinfo=timezone.utc)
+
+    assert _mt5_datetime_utc(server_time.timestamp()) == UNRESOLVED
+
+
+def test_post_confirmation_tick_uses_zone_fallback_outside_dst_windows():
+    server_time = datetime(2026, 7, 15, 12, 0, tzinfo=timezone.utc)
+    fields = mt5_tick_time_fields(
+        SimpleNamespace(time=int(server_time.timestamp())),
+        utc_now=datetime(2026, 7, 14, 12, 0, tzinfo=timezone.utc),
+    )
+
+    assert fields["utc_time"] == "2026-07-15T09:00:00+00:00"
+    assert fields["time_offset_seconds"] == 3 * 60 * 60
+    assert fields["date_source"] == "BOT_TICK_TIMEZONE_FALLBACK"
+
+
+def test_post_confirmation_tick_prefers_measured_offset():
+    utc_now = datetime(2026, 7, 15, 9, 0, tzinfo=timezone.utc)
+    tick_epoch = int(utc_now.timestamp()) + 3 * 60 * 60
+    fields = mt5_tick_time_fields(
+        SimpleNamespace(time=tick_epoch, time_msc=tick_epoch * 1000 + 250),
+        utc_now=utc_now,
+    )
+
+    assert fields["utc_time"] == "2026-07-15T09:00:00.250000+00:00"
+    assert fields["time_offset_seconds"] == 3 * 60 * 60
+    assert fields["date_source"] == "BOT_TICK_POST_CONFIRMATION"
+    assert fields["server_epoch_ms"] == str(tick_epoch * 1000 + 250)
+
+
+def test_post_confirmation_tick_fallback_is_unresolved_in_dst_window():
+    server_time = datetime(2026, 3, 15, 12, 0, tzinfo=timezone.utc)
+    utc_now = datetime(2026, 3, 14, 12, 0, tzinfo=timezone.utc)
+    fields = mt5_tick_time_fields(
+        SimpleNamespace(time=int(server_time.timestamp())),
+        utc_now=utc_now,
+    )
+
+    assert fields["utc_time"] == ""
+    assert fields["date_source"] == UNRESOLVED
+
+
+def test_tick_milliseconds_crossing_into_dst_window_stays_unresolved():
+    tick_epoch = int(datetime(
+        2026, 3, 7, 23, 59, 59, tzinfo=timezone.utc
+    ).timestamp())
+    tick_epoch_ms = int(datetime(
+        2026, 3, 8, 0, 0, 0, 250000, tzinfo=timezone.utc
+    ).timestamp() * 1000)
+    fields = mt5_tick_time_fields(
+        SimpleNamespace(time=tick_epoch, time_msc=tick_epoch_ms),
+        utc_now=datetime(2026, 3, 6, 23, 59, 59, tzinfo=timezone.utc),
+    )
+
+    assert fields["utc_time"] == ""
+    assert fields["date_source"] == UNRESOLVED
 
 
 def test_formats_mt5_epoch_encoded_as_iso_as_corrected_utc():

@@ -111,10 +111,13 @@ def _read_recent_trades(hours: int = 168) -> list[dict]:
     cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
     trades: list[dict] = []
     try:
-        with path.open("r", encoding="utf-8", errors="ignore") as f:
+        with path.open("r", encoding="utf-8-sig", errors="ignore") as f:
             reader = csv.DictReader(f)
             for row in reader:
                 try:
+                    date_source = str(row.get("date_source") or "").upper()
+                    if date_source in {"MISSING", "UNRESOLVED"}:
+                        continue
                     d = datetime.fromisoformat(row.get("date", "").replace("Z", "+00:00"))
                     if d >= cutoff:
                         trades.append(row)

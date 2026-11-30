@@ -41,6 +41,14 @@ def _upsert_memory_row(row):
         if str(existing.get("ticket", "") or "") == ticket:
             merged = dict(existing)
             for key, value in row.items():
+                if (
+                    key == "date"
+                    and str(row.get("date_source") or "").upper() == "UNRESOLVED"
+                ):
+                    merged["date"] = ""
+                    continue
+                if key == "date" and str(merged.get("date") or "").strip():
+                    continue
                 if value not in (None, ""):
                     merged[key] = value
             if str(merged.get("result", "")).upper() == "OPEN" and str(row.get("result", "")).upper() in {"WIN", "LOSS", "BREAKEVEN"}:
@@ -156,7 +164,7 @@ def save_trade_memory(
     }
 
     row = {
-        "date": extra.get("date", now.isoformat()),
+        "date": extra.get("date") or "",
         "ticket": ticket,
         "strategy": strategy,
         "signal": signal,
@@ -164,6 +172,16 @@ def save_trade_memory(
         "profit": round(float(profit or 0), 2),
         "hour": hour,
         "account_id": get_cached_account_id(),
+        "open_time_utc": extra.get("open_time_utc") or "",
+        "open_time_server": extra.get("open_time_server") or "",
+        "open_time_server_epoch": extra.get("open_time_server_epoch") or "",
+        "open_time_server_epoch_ms": extra.get("open_time_server_epoch_ms") or "",
+        "close_time_utc": extra.get("close_time_utc") or "",
+        "time_offset_seconds": extra.get("time_offset_seconds", ""),
+        "server_timezone_assumption": (
+            extra.get("server_timezone_assumption") or ""
+        ),
+        "date_source": extra.get("date_source") or "MISSING",
     }
 
     for field, value in _field_values.items():

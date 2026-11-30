@@ -1,10 +1,25 @@
 import csv
 import os
 from copy import deepcopy
-from datetime import datetime, timezone
 
 AI_MEMORY_FILE = "data/memory/ai_memory.csv"
 HISTORY_FILE = "data/history/trades.csv"
+
+# `date` is the open time while a position is open and the close time once
+# its final close is confirmed. `open_time_utc` and `close_time_utc` retain
+# both event timestamps independently.
+DATE_SOURCES = {
+    "BOT_OPEN",
+    "BOT_TICK_POST_CONFIRMATION",
+    "BOT_TICK_TIMEZONE_FALLBACK",
+    "MT5_DEALS",
+    "MT5_HISTORY_CSV",
+    "EXEC_QUALITY_FILL",
+    "EXEC_QUALITY_APPROX",
+    "GIT_BASELINE",
+    "MISSING",
+    "UNRESOLVED",
+}
 
 AI_MEMORY_COLUMNS = [
     "date",
@@ -50,6 +65,14 @@ AI_MEMORY_COLUMNS = [
     "decision_snapshot_id",
     "decision_id",
     "account_id",
+    "open_time_utc",
+    "open_time_server",
+    "open_time_server_epoch",
+    "open_time_server_epoch_ms",
+    "close_time_utc",
+    "time_offset_seconds",
+    "server_timezone_assumption",
+    "date_source",
 ]
 
 HISTORY_COLUMNS = [
@@ -83,6 +106,14 @@ HISTORY_COLUMNS = [
     "stop_reason",
     "stop_buffer",
     "account_id",
+    "open_time_utc",
+    "open_time_server",
+    "open_time_server_epoch",
+    "open_time_server_epoch_ms",
+    "close_time_utc",
+    "time_offset_seconds",
+    "server_timezone_assumption",
+    "date_source",
 ]
 
 FIELD_ALIASES = {
@@ -155,7 +186,7 @@ FIELD_ALIASES = {
 
 
 def _canon(name):
-    return str(name or "").strip().lower().replace(" ", "_")
+    return str(name or "").lstrip("\ufeff").strip().lower().replace(" ", "_")
 
 
 def get_session_from_hour(hour):
@@ -178,8 +209,15 @@ def normalize_row(row):
         canon = FIELD_ALIASES.get(_canon(key), _canon(key))
         normalized[canon] = value
 
-    if not normalized.get("date"):
-        normalized["date"] = datetime.now(timezone.utc).isoformat()
+    date_value = str(normalized.get("date") or "").strip()
+    date_source = str(normalized.get("date_source") or "").strip().upper()
+    if date_source == "UNRESOLVED" or date_value.upper() == "UNRESOLVED":
+        normalized["date"] = ""
+        normalized["date_source"] = "UNRESOLVED"
+    elif not date_value:
+        normalized["date"] = ""
+        if not str(normalized.get("date_source") or "").strip():
+            normalized["date_source"] = "MISSING"
 
     if not normalized.get("session"):
         normalized["session"] = get_session_from_hour(normalized.get("hour", 0))
@@ -231,7 +269,7 @@ def read_csv_records(path, columns=None):
     if not os.path.exists(path):
         return []
     try:
-        with open(path, "r", encoding="utf-8", newline="") as f:
+        with open(path, "r", encoding="utf-8-sig", newline="") as f:
             rows = list(csv.DictReader(f))
     except Exception:
         return []
@@ -255,14 +293,16 @@ def ensure_csv_schema(path, columns):
 
     rows = read_csv_records(path)
     try:
-        with open(path, "r", encoding="utf-8", newline="") as f:
+        with open(path, "rb") as f:
+            has_bom = f.read(3) == b"\xef\xbb\xbf"
+        with open(path, "r", encoding="utf-8-sig", newline="") as f:
             current_header = csv.DictReader(f).fieldnames or []
     except Exception:
         current_header = []
 
     current_canon = [_canon(h) for h in current_header]
     target_canon = [_canon(h) for h in columns]
-    if current_canon == target_canon:
+    if current_canon == target_canon and not has_bom:
         return
 
     with open(path, "w", encoding="utf-8", newline="") as f:
