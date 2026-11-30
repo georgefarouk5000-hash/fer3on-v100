@@ -3444,7 +3444,7 @@ def main():
         print(f'Account-scope check warning: {exc}')
 
     try:
-        sync_mt5_history(offset_seconds=_mt5_utc_offset_seconds)
+        sync_mt5_history()
         update_certification_progress()
     except Exception as exc:
         print(f'History/bootstrap sync warning: {exc}')
@@ -3569,9 +3569,7 @@ def main():
                         )
                     if weekly_close_result.get("closed_positions"):
                         try:
-                            weekly_history_sync = sync_mt5_history(
-                                offset_seconds=_mt5_utc_offset_seconds
-                            )
+                            weekly_history_sync = sync_mt5_history()
                             if weekly_history_sync.get("error"):
                                 print(
                                     "[WEEKLY_CLOSE] history sync failed: "
@@ -4273,9 +4271,7 @@ def main():
             # =================================================================
             history_sync = {}
             try:
-                history_sync = sync_mt5_history(
-                    offset_seconds=_mt5_utc_offset_seconds
-                )
+                history_sync = sync_mt5_history()
                 if history_sync.get('error'):
                     raise RuntimeError(history_sync['error'])
                 _register_confirmed_close_events(history_sync)
