@@ -45,6 +45,7 @@ from core.settings import (
     BASE_RISK_IMPULSE_RETEST,
     BASE_RISK_TSM,
     BASE_RISK_FER3ON_PLUS4,
+    BASE_RISK_FER3ON_PLUS2,
     HARD_RISK_MAX_PER_TRADE,
     HARD_RISK_MAX_PER_TRADE_CEILING,
     RISK_PER_TRADE_PERCENT,
@@ -185,6 +186,7 @@ def determine_base_risk_percent(strategy: str) -> float:
         "IMPULSE_RETEST": BASE_RISK_IMPULSE_RETEST,
         "TSM": BASE_RISK_TSM,
         "FER3ON_PLUS4": BASE_RISK_FER3ON_PLUS4,
+        "FER3ON_PLUS2": BASE_RISK_FER3ON_PLUS2,
     }.get(s, RISK_PER_TRADE_PERCENT)
 
 
