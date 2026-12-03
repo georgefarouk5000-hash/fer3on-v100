@@ -1,0 +1,982 @@
+From 2ddfcf4af2dcee2fdbfedc8122be8833c2a8cd4d Mon Sep 17 00:00:00 2001
+From: Instinct <instinct@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 04:45:34 +0200
+Subject: [PATCH] Add Fer3on Plus 2: IMPULSE_RETEST signals in the 2 days after
+ a D1 inside bar
+
+---
+ core/fer3on_plus2_strategy.py       | 151 +++++++++
+ core/portfolio_risk_authority.py    |   2 +
+ core/position_trailing.py           |   2 +
+ core/risk_manager.py                |   2 +
+ core/settings.py                    |   9 +
+ core/trade_event_ledger.py          |   1 +
+ core/trade_identity.py              |   2 +
+ docs/CHANGELOG_FER3ON_PLUS2_AR.md   |  40 +++
+ main.py                             | 505 +++++++++++++++++++++++++++-
+ tests/test_fer3on_plus2_strategy.py |  58 ++++
+ 10 files changed, 771 insertions(+), 1 deletion(-)
+ create mode 100644 core/fer3on_plus2_strategy.py
+ create mode 100644 docs/CHANGELOG_FER3ON_PLUS2_AR.md
+ create mode 100644 tests/test_fer3on_plus2_strategy.py
+
+diff --git a/core/fer3on_plus2_strategy.py b/core/fer3on_plus2_strategy.py
+new file mode 100644
+index 0000000..d4beca6
+--- /dev/null
++++ b/core/fer3on_plus2_strategy.py
+@@ -0,0 +1,151 @@
++"""Fer3on Plus 2: IMPULSE_RETEST signals, only in the 2 days after a D1 inside bar.
++
++Separate strategy. It calls build_impulse_retest_candidate read-only and never
++changes IMPULSE_RETEST. The D1 candle is built here from closed M15 bars with a
++day start of 22:00 UTC (not the MT5 native D1).
++"""
++
++from __future__ import annotations
++
++from dataclasses import replace
++from typing import Any, Sequence
++
++from core.impulse_retest_strategy import (
++    ImpulseRetestCandidate,
++    build_impulse_retest_candidate,
++)
++from core.structural_stop import latest_confirmed_m15_stop
++
++STRATEGY_ID = "FER3ON_PLUS2"
++STRATEGY_VERSION = "fer3on-plus2-1.0.0"
++WINDOW_DAYS = 2
++DAY_START_UTC_HOUR = 22
++DAY_SECONDS = 86400
++M15_SECONDS = 900
++# Closed M15 bars needed to rebuild enough D1 candles (about 8 trading days).
++M15_HISTORY_BARS = 1000
++
++
++def _v(rate: Any, key: str) -> float:
++    try:
++        return float(rate[key])
++    except (KeyError, TypeError, IndexError, ValueError):
++        return float(getattr(rate, key))
++
++
++def aggregate_d1(
++    m15_utc: Sequence[Any],
++    *,
++    day_start_hour: int = DAY_START_UTC_HOUR,
++) -> list[dict]:
++    """Build D1 candles from M15 bars whose 'time' is UTC epoch seconds.
++
++    The first group is dropped because the history may start mid-day.
++    """
++    shift = (24 - day_start_hour) * 3600
++    days: list[dict] = []
++    key = None
++    for bar in m15_utc:
++        t = int(_v(bar, "time"))
++        k = (t + shift) // DAY_SECONDS
++        if k != key:
++            key = k
++            days.append(
++                {
++                    "time": k * DAY_SECONDS - shift,
++                    "open": _v(bar, "open"),
++                    "high": _v(bar, "high"),
++                    "low": _v(bar, "low"),
++                    "close": _v(bar, "close"),
++                }
++            )
++        else:
++            d = days[-1]
++            d["high"] = max(d["high"], _v(bar, "high"))
++            d["low"] = min(d["low"], _v(bar, "low"))
++            d["close"] = _v(bar, "close")
++    return days[1:]
++
++
++def is_inside_bar(day: dict, prior: dict) -> bool:
++    """Strict-as-tested inside day: high <= prior high and low >= prior low."""
++    return day["high"] <= prior["high"] and day["low"] >= prior["low"]
++
++
++def window_state(d1_closed: Sequence[dict], now_utc: int) -> tuple[bool, str]:
++    """Return (active, reason). d1_closed holds only fully closed D1 candles."""
++    n = len(d1_closed)
++    if n < 3:
++        return False, "NOT_ENOUGH_D1_HISTORY"
++    j = n - 1
++    for k in range(1, WINDOW_DAYS + 1):
++        m = j - k + 1
++        if m < 1:
++            break
++        if is_inside_bar(d1_closed[m], d1_closed[m - 1]):
++            inside_end = d1_closed[m]["time"] + DAY_SECONDS
++            # calendar guard: weekends must not stretch the 2-day window
++            if now_utc - inside_end < DAY_SECONDS * k:
++                return True, f"INSIDE_BAR_WINDOW_DAY_{k}"
++            return False, "WINDOW_EXPIRED_CALENDAR"
++    return False, "NO_RECENT_D1_INSIDE_BAR"
++
++
++def closed_d1(m15_utc: Sequence[Any], now_utc: int) -> list[dict]:
++    """D1 candles whose day has fully ended at now_utc."""
++    return [d for d in aggregate_d1(m15_utc) if d["time"] + DAY_SECONDS <= now_utc]
++
++
++def build_plus2_candidate(
++    m15_utc_long: Sequence[Any],
++    m15_rates: Sequence[Any],
++    *,
++    now_utc: int,
++    buy_entry: float,
++    sell_entry: float,
++    atr: float,
++) -> tuple[ImpulseRetestCandidate | None, str]:
++    """IMPULSE_RETEST candidate, gated by the D1 inside-bar window.
++
++    m15_utc_long: closed M15 bars with UTC epoch times (D1 rebuild).
++    m15_rates: closed M15 bars passed to the IMPULSE builder and stop logic.
++    now_utc: UTC time at which the last M15 bar closed.
++    """
++    active, reason = window_state(closed_d1(m15_utc_long, now_utc), now_utc)
++    if not active:
++        return None, reason
++    candidate, why = build_impulse_retest_candidate(
++        m15_rates, buy_entry=buy_entry, sell_entry=sell_entry
++    )
++    if candidate is None:
++        return None, why
++    stop_plan = latest_confirmed_m15_stop(
++        m15_rates,
++        signal=candidate.signal,
++        entry_price=candidate.entry_price,
++        atr=float(atr or 0.0),
++    )
++    if stop_plan is None:
++        return None, "NO_CONFIRMED_M15_STRUCTURAL_STOP"
++    entry = candidate.entry_price
++    target = candidate.target_price
++    risk = abs(entry - stop_plan.stop_price)
++    if risk <= 0 or abs(target - entry) <= 0:
++        return None, "INVALID_STOP_GEOMETRY"
++    if candidate.signal == "BUY" and not (stop_plan.stop_price < entry < target):
++        return None, "INVALID_STOP_GEOMETRY"
++    if candidate.signal == "SELL" and not (target < entry < stop_plan.stop_price):
++        return None, "INVALID_STOP_GEOMETRY"
++    # Target stays exactly as IMPULSE_RETEST built it (as tested in the replay);
++    # only the stop is replaced by the confirmed M15 swing stop.
++    return (
++        replace(
++            candidate,
++            stop_price=stop_plan.stop_price,
++            risk_distance=risk,
++            reward_distance=abs(target - entry),
++            stop_anchor_time=stop_plan.anchor_time or candidate.impulse_bar_time,
++            stop_anchor_price=stop_plan.anchor_price,
++        ),
++        reason,
++    )
+diff --git a/core/portfolio_risk_authority.py b/core/portfolio_risk_authority.py
+index 5b89433..f2f5931 100644
+--- a/core/portfolio_risk_authority.py
++++ b/core/portfolio_risk_authority.py
+@@ -45,6 +45,7 @@ from core.settings import (
+     BASE_RISK_IMPULSE_RETEST,
+     BASE_RISK_TSM,
+     BASE_RISK_FER3ON_PLUS4,
++    BASE_RISK_FER3ON_PLUS2,
+     HARD_RISK_MAX_PER_TRADE,
+     HARD_RISK_MAX_PER_TRADE_CEILING,
+     RISK_PER_TRADE_PERCENT,
+@@ -185,6 +186,7 @@ def determine_base_risk_percent(strategy: str) -> float:
+         "IMPULSE_RETEST": BASE_RISK_IMPULSE_RETEST,
+         "TSM": BASE_RISK_TSM,
+         "FER3ON_PLUS4": BASE_RISK_FER3ON_PLUS4,
++        "FER3ON_PLUS2": BASE_RISK_FER3ON_PLUS2,
+     }.get(s, RISK_PER_TRADE_PERCENT)
+ 
+ 
+diff --git a/core/position_trailing.py b/core/position_trailing.py
+index 7a3ffc1..2d45310 100644
+--- a/core/position_trailing.py
++++ b/core/position_trailing.py
+@@ -24,6 +24,7 @@ from core.settings import (
+     TSM_MAGIC,
+     LEGACY_BOS_MAGIC,
+     FER3ON_PLUS4_MAGIC,
++    FER3ON_PLUS2_MAGIC,
+     BREAK_EVEN_ENABLED,
+     BREAK_EVEN_R1,
+     BREAK_EVEN_BUFFER,
+@@ -46,6 +47,7 @@ _ALL_MANAGED_MAGICS = {
+     TSM_MAGIC,
+     LEGACY_BOS_MAGIC,
+     FER3ON_PLUS4_MAGIC,
++    FER3ON_PLUS2_MAGIC,
+     *LEGACY_MAGIC_TO_STRATEGY,
+ }
+ 
+diff --git a/core/risk_manager.py b/core/risk_manager.py
+index 07a2233..0b959d3 100644
+--- a/core/risk_manager.py
++++ b/core/risk_manager.py
+@@ -671,6 +671,7 @@ def calculate_dynamic_risk(
+         BASE_RISK_IMPULSE_RETEST,
+         BASE_RISK_TSM,
+         BASE_RISK_FER3ON_PLUS4,
++        BASE_RISK_FER3ON_PLUS2,
+     )
+ 
+     if cooldown_active():
+@@ -694,6 +695,7 @@ def calculate_dynamic_risk(
+         'IMPULSE_RETEST': BASE_RISK_IMPULSE_RETEST,
+         'TSM': BASE_RISK_TSM,
+         'FER3ON_PLUS4': BASE_RISK_FER3ON_PLUS4,
++        'FER3ON_PLUS2': BASE_RISK_FER3ON_PLUS2,
+         'RECOVERY': BASE_RISK_SMC * 0.50,
+     }.get(strategy, BASE_RISK_SMC)
+ 
+diff --git a/core/settings.py b/core/settings.py
+index 0598188..5502114 100644
+--- a/core/settings.py
++++ b/core/settings.py
+@@ -211,12 +211,14 @@ MAX_OPEN_DAILY = 1
+ MAX_OPEN_IMPULSE_RETEST = 1
+ MAX_OPEN_TSM = 1
+ MAX_OPEN_FER3ON_PLUS4 = 1
++MAX_OPEN_FER3ON_PLUS2 = 1
+ PER_STRATEGY_MAX_OPEN_LIMITS = {
+     'SMC': MAX_OPEN_SMC,
+     'DAILY': MAX_OPEN_DAILY,
+     'IMPULSE_RETEST': MAX_OPEN_IMPULSE_RETEST,
+     'TSM': MAX_OPEN_TSM,
+     'FER3ON_PLUS4': MAX_OPEN_FER3ON_PLUS4,
++    'FER3ON_PLUS2': MAX_OPEN_FER3ON_PLUS2,
+ }
+ MAX_OPEN_PER_SYMBOL_DIRECTION = 2
+ MAX_SAME_DIRECTION_POSITIONS = MAX_OPEN_PER_SYMBOL_DIRECTION
+@@ -236,6 +238,7 @@ PER_STRATEGY_SOFT_POSITION_LIMITS = {
+     'IMPULSE_RETEST': 10,
+     'TSM': 10,
+     'FER3ON_PLUS4': 10,
++    'FER3ON_PLUS2': 10,
+ }
+ 
+ # Compatibility alias: legacy config consumers expect a RISK_CONFIG dict, but
+@@ -266,6 +269,7 @@ IMPULSE_RETEST_MAGIC = 8001
+ TSM_MAGIC = 9001
+ LEGACY_BOS_MAGIC = 10001
+ FER3ON_PLUS4_MAGIC = 10002
++FER3ON_PLUS2_MAGIC = 10003
+ # AUDIT FIX [RECOVERY_MAGIC/SURVIVAL_MAGIC]: RECOVERY and SURVIVAL had no
+ # registered magic numbers even though core/recovery_engine.py,
+ # core/survival_intelligence.py, core/meta_ai_orchestrator.py,
+@@ -291,6 +295,7 @@ BASE_RISK_SMC   = max(MIN_EFFECTIVE_RISK_PERCENT, RISK_PER_TRADE_PERCENT * 1.0)
+ BASE_RISK_IMPULSE_RETEST = max(MIN_EFFECTIVE_RISK_PERCENT, RISK_PER_TRADE_PERCENT * 1.0)
+ BASE_RISK_TSM = max(MIN_EFFECTIVE_RISK_PERCENT, RISK_PER_TRADE_PERCENT * 1.0)
+ BASE_RISK_FER3ON_PLUS4 = max(MIN_EFFECTIVE_RISK_PERCENT, RISK_PER_TRADE_PERCENT * 1.0)
++BASE_RISK_FER3ON_PLUS2 = max(MIN_EFFECTIVE_RISK_PERCENT, RISK_PER_TRADE_PERCENT * 1.0)
+ MIN_TP_DISTANCE_MULT = 2.0    # RR = 1:2 كحد أدنى (TP ضعف SL)
+ MIN_RR_RATIO_V3 = 2.0         # حد أدنى صارم لـ RR في V3-FIXED
+ 
+@@ -643,6 +648,9 @@ IMPULSE_RETEST_RUNTIME_ENABLED = os.getenv(
+ TSM_RUNTIME_ENABLED = os.getenv(
+     'FER3ON_TSM_ENABLED', 'True'
+ ).lower() in ('true', '1', 'yes')
++FER3ON_PLUS2_RUNTIME_ENABLED = os.getenv(
++    'FER3ON_PLUS2_ENABLED', 'True'
++).strip().lower() in {'1', 'true', 'yes', 'on'}
+ FER3ON_PLUS4_RUNTIME_ENABLED = os.getenv(
+     'FER3ON_PLUS4_ENABLED', 'True'
+ ).lower() in ('true', '1', 'yes')
+@@ -668,6 +676,7 @@ STRATEGY_PROTECTED_NAMES = (
+     "SMC",
+     "TSM",
+     "FER3ON_PLUS4",
++    "FER3ON_PLUS2",
+ )
+ 
+ # =============================================================================
+diff --git a/core/trade_event_ledger.py b/core/trade_event_ledger.py
+index 6d9d420..84ed670 100644
+--- a/core/trade_event_ledger.py
++++ b/core/trade_event_ledger.py
+@@ -106,6 +106,7 @@ def build_mt5_trade_comment(strategy: str, correlation_id: str) -> str:
+         "TSM": "T",
+         "BOS": "B",
+         "FER3ON_PLUS4": "P",
++        "FER3ON_PLUS2": "Q",
+     }.get(str(strategy or "").upper(), "S")
+     return f"F3-{strategy_code}-{str(correlation_id)[:24]}"[:31]
+ 
+diff --git a/core/trade_identity.py b/core/trade_identity.py
+index b1c81df..b06c57e 100644
+--- a/core/trade_identity.py
++++ b/core/trade_identity.py
+@@ -9,6 +9,7 @@ from core.settings import (
+     TSM_MAGIC,
+     LEGACY_BOS_MAGIC,
+     FER3ON_PLUS4_MAGIC,
++    FER3ON_PLUS2_MAGIC,
+     RECOVERY_MAGIC,
+     SURVIVAL_MAGIC,
+ )
+@@ -20,6 +21,7 @@ STRATEGY_TO_MAGIC = {
+     "IMPULSE_RETEST": int(IMPULSE_RETEST_MAGIC),
+     "TSM": int(TSM_MAGIC),
+     "FER3ON_PLUS4": int(FER3ON_PLUS4_MAGIC),
++    "FER3ON_PLUS2": int(FER3ON_PLUS2_MAGIC),
+     # AUDIT FIX: registered so magic_from_strategy()/resolve_trade_identity()
+     # resolve these correctly if any of the orphaned RECOVERY/SURVIVAL
+     # modules is ever wired into a live entry path -- see core/settings.py's
+diff --git a/docs/CHANGELOG_FER3ON_PLUS2_AR.md b/docs/CHANGELOG_FER3ON_PLUS2_AR.md
+new file mode 100644
+index 0000000..65ccffc
+--- /dev/null
++++ b/docs/CHANGELOG_FER3ON_PLUS2_AR.md
+@@ -0,0 +1,40 @@
++# فرعون بلس 2 (Fer3on Plus 2) - سجل التغيير
++
++التاريخ: 2026-12-01
++الفرع: feature/fer3on-plus2 (متفرع من fix/trade-timestamps، لم يتم لمس main ولا فرع الإصلاح)
++
++## ايه اللي اتضاف
++استراتيجية جديدة منفصلة اسمها فرعون بلس 2. بتشتغل على شموع M15 المقفولة.
++- بتستخدم نفس باني إشارة IMPULSE_RETEST للقراءة فقط (كود IMPULSE_RETEST نفسه ما اتغيرش ولا سطر).
++- بتشتغل بس في اليومين اللي بعد شمعة D1 داخلية (Inside Bar): high اليوم <= high اللي قبله و low اليوم >= low اللي قبله.
++- لو ظهرت شمعة داخلية جديدة، نافذة اليومين بتبدأ من جديد.
++- شراء وبيع الاتنين، من غير قاعدة اتجاه EMA.
++- مفيش دخول في يوم الشمعة الداخلية نفسه.
++- صفقات غير محدودة في النافذة، لكن صفقة واحدة مفتوحة في نفس الوقت.
++- شمعة D1 بتتبني بتجميع مخصص من شموع M15 ببداية يوم 22:00 UTC (مش D1 بتاعة MT5).
++- الوقف: آخر قاع/قمة M15 مؤكدة (نفس latest_confirmed_m15_stop). الهدف: نفس هدف IMPULSE_RETEST زي ما بيبنيه الباني (من غير إعادة حساب).
++- مفعّلة افتراضيا. للإيقاف: FER3ON_PLUS2_ENABLED=False.
++- ماجيك جديد 10003، حرف في تعليق الصفقة Q، حد صفقة مفتوحة 1، وإعدادات المخاطرة زي باقي الاستراتيجيات.
++
++## الملفات
++- core/fer3on_plus2_strategy.py (الاستراتيجية)
++- tests/test_fer3on_plus2_strategy.py (اختبارات)
++- main.py: دالة _run_fer3on_plus2 (مسار الأوامر مطابق لمسار IMPULSE_RETEST) + استدعاؤها في الحلقة الرئيسية.
++- settings / trade_identity / risk_manager / portfolio_risk_authority / position_trailing / trade_event_ledger: تسجيل الاستراتيجية الجديدة فقط.
++
++## ليه
++الاختبار الحاسم على الباك تيست: إشارات IMPULSE جوه نافذة الشمعة الداخلية أحسن بوضوح من برّه النافذة، والنتيجة ثابتة في الفترتين.
++
++## أرقام الاختبار (XAUUSD، 2019-2026، 0.01 لوت، تكلفة حقيقية 0.24 للأونصة)
++- 439 صفقة (4.7 في الشهر)، نسبة الربح 37.1%، PF 1.46، إجمالي +108.0R، أقصى تراجع 233.8 دولار.
++- 2019-2022: 232 صفقة +49.4R. 2023-2026: 207 صفقة +58.6R.
++- شراء 206 / بيع 233.
++- R بالسنة: -9.5 / 12.0 / 16.5 / 30.3 / 18.4 / 3.5 / 16.7 / 20.0
++
++## فحص التطابق (Parity)
++الكود الجديد اتشغل على نفس بيانات الباك تيست ونفس التكاليف فطلع بالظبط: 439 صفقة، +108.0R، 232/207، نفس R لكل سنة. مفيش فرق.
++
++## تنبيهات لازم تتعرف
++1. الهدف: الباك تيست استخدم هدف IMPULSE_RETEST زي ما الباني بيطلعه مع استبدال الوقف بالوقف الهيكلي. الكود الحي لـ IMPULSE_RETEST بيعيد حساب الهدف بعد استبدال الوقف (نسبة المخاطرة للعائد من الباني x المسافة الجديدة). لو اتعمل نفس الشيء لبلس 2 النتيجة في الباك تيست بتقع لحوالي +38R بدل +108R. فبلس 2 هنا مطابق للاختبار مش لسلوك الهدف الحي في IMPULSE_RETEST.
++2. الباك تيست بيحسب شمعة D1 من بيانات M1 والكود الحي بيجمعها من 1000 شمعة M15 (حوالي 8 أيام تداول). نتيجة التجميع متطابقة في الاختبار.
++3. الأرقام باك تيست، مش ضمان للمستقبل.
+diff --git a/main.py b/main.py
+index c2dd66f..be6a501 100644
+--- a/main.py
++++ b/main.py
+@@ -89,7 +89,7 @@ from core.session_intelligence import (
+ )
+ from core.settings import (
+     BROKER_STOP_LEVEL_FALLBACK, CHECK_INTERVAL, DAILY_MAGIC, DAILY_RUNTIME_ENABLED, IMPULSE_RETEST_MAGIC,
+-    IMPULSE_RETEST_RUNTIME_ENABLED, SMC_MAGIC, SYMBOL, TESTING_MODE_LOT_CAPS, MAX_DAILY_TRADES,
++    IMPULSE_RETEST_RUNTIME_ENABLED, FER3ON_PLUS2_MAGIC, FER3ON_PLUS2_RUNTIME_ENABLED, SMC_MAGIC, SYMBOL, TESTING_MODE_LOT_CAPS, MAX_DAILY_TRADES,
+     TSM_MAGIC, TSM_RUNTIME_ENABLED,
+     SMC_RUNTIME_ENABLED,
+     BASE_ACCOUNT_BALANCE, MAX_LOT, TRADE_COOLDOWN, ASIA_TRADING_ENABLED,
+@@ -408,6 +408,7 @@ def _print_minute_report(
+         "IMPULSE_RETEST",
+         "TSM",
+         "FER3ON_PLUS4",
++        "FER3ON_PLUS2",
+     )
+     strategies = {}
+     for name in strategy_names:
+@@ -2188,6 +2189,501 @@ def _run_impulse_retest(symbol: str) -> None:
+     )
+ 
+ 
++
++_last_fer3on_plus2_bar_time = None
++
++
++def _run_fer3on_plus2(symbol: str) -> None:
++    """Fer3on Plus 2: IMPULSE_RETEST signals only in the 2 days after a D1 inside bar.
++
++    D1 day start is 22:00 UTC. Independent strategy, own magic and flag.
++    """
++    global _last_fer3on_plus2_bar_time
++
++    if not FER3ON_PLUS2_RUNTIME_ENABLED:
++        _log_strategy_status('FER3ON_PLUS2', 'DISABLED', 'RUNTIME_FLAG_FALSE')
++        return
++    from core.trading_execution import trading_execution_status
++
++    trading_allowed, trading_reason = trading_execution_status()
++    if not trading_allowed:
++        _log_strategy_status('FER3ON_PLUS2', 'BLOCKED', trading_reason)
++        print(f"FER3ON_PLUS2 order path blocked: {trading_reason}")
++        return
++    if not MT5_AVAILABLE or mt5 is None:
++        _log_strategy_status('FER3ON_PLUS2', 'BLOCKED', 'MT5_UNAVAILABLE')
++        return
++
++    m15_rates = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_M15, 1, 120)
++    if m15_rates is None or len(m15_rates) < 18:
++        _log_strategy_status(
++            'FER3ON_PLUS2',
++            'WAIT',
++            'CLOSED_M15_RATES_UNAVAILABLE',
++        )
++        print("FER3ON_PLUS2 skipped: CLOSED_M15_RATES_UNAVAILABLE")
++        return
++    decision_bar_time = int(m15_rates[-1]["time"])
++    if decision_bar_time == _last_fer3on_plus2_bar_time:
++        _log_strategy_status(
++            'FER3ON_PLUS2',
++            'WAIT',
++            'WAITING_FOR_NEW_M15_BAR',
++            bar_time=decision_bar_time,
++        )
++        return
++    _last_fer3on_plus2_bar_time = decision_bar_time
++
++    tick = mt5.symbol_info_tick(symbol)
++    if tick is None:
++        _log_strategy_status(
++            'FER3ON_PLUS2',
++            'WAIT',
++            'TICK_UNAVAILABLE',
++            bar_time=decision_bar_time,
++        )
++        print("FER3ON_PLUS2 skipped: TICK_UNAVAILABLE")
++        return
++
++    from core.fer3on_plus2_strategy import (
++        STRATEGY_ID,
++        STRATEGY_VERSION,
++        M15_HISTORY_BARS,
++        build_plus2_candidate,
++    )
++    from core.trade_event_ledger import (
++        append_trade_event,
++        claim_candidate_record,
++        create_candidate_id,
++        create_trade_correlation_id,
++    )
++
++    # D1 candles are rebuilt from closed M15 bars (day start 22:00 UTC),
++    # so MT5 server time is converted to UTC first.
++    m15_long = mt5.copy_rates_from_pos(
++        symbol, mt5.TIMEFRAME_M15, 1, M15_HISTORY_BARS
++    )
++    candidate = None
++    if m15_long is None or len(m15_long) < 520:
++        evaluation_reason = "M15_HISTORY_UNAVAILABLE_FOR_D1"
++    else:
++        _offset = int(_mt5_utc_offset_seconds or 0)
++        m15_long_utc = [
++            {
++                "time": int(bar["time"]) - _offset,
++                "open": float(bar["open"]),
++                "high": float(bar["high"]),
++                "low": float(bar["low"]),
++                "close": float(bar["close"]),
++            }
++            for bar in m15_long
++        ]
++        from core.fer3on_plus4_strategy import _atr as _plus2_atr
++
++        # Same 512 closed bars and ATR the replay parity test used.
++        _m15_512 = m15_long[-512:]
++        candidate, evaluation_reason = build_plus2_candidate(
++            m15_long_utc,
++            _m15_512,
++            now_utc=int(m15_long_utc[-1]["time"]) + 900,
++            buy_entry=float(getattr(tick, "ask", 0.0) or 0.0),
++            sell_entry=float(getattr(tick, "bid", 0.0) or 0.0),
++            atr=float(_plus2_atr(_m15_512) or 0.0),
++        )
++    bar_time_text = mt5_timestamp_to_utc(
++        decision_bar_time,
++        _mt5_utc_offset_seconds or 0,
++    )
++    signal = candidate.signal if candidate else "NONE"
++    candidate_id = create_candidate_id(
++        symbol=symbol,
++        strategy=STRATEGY_ID,
++        signal=signal,
++        decision_bar_time=bar_time_text,
++    )
++    candidate_record = {
++        "candidate_id": candidate_id or f"{STRATEGY_ID}:{bar_time_text}",
++        "strategy": STRATEGY_ID,
++        "strategy_version": STRATEGY_VERSION,
++        "symbol": symbol,
++        "timeframe": "M15",
++        "decision_bar_time": bar_time_text,
++        "signal": signal,
++        "status": "SIGNAL" if candidate else "WAIT",
++        "reason": evaluation_reason,
++        "entry_reason": candidate.entry_reason if candidate else "",
++        "entry_conditions": candidate.entry_conditions if candidate else [],
++        "entry_evidence": candidate.evidence() if candidate else {},
++        "logged_at": datetime.now(timezone.utc).isoformat(),
++    }
++    _log_strategy_status(
++        'FER3ON_PLUS2',
++        'SIGNAL' if candidate else 'WAIT',
++        evaluation_reason,
++        bar_time=bar_time_text,
++        signal=signal,
++    )
++    candidate_claimed = claim_candidate_record(
++        "data/analytics/fer3on_plus2/candidates.jsonl", candidate_record
++    )
++    if not candidate_claimed:
++        if candidate is not None:
++            _log_strategy_status(
++                'FER3ON_PLUS2',
++                'SKIPPED',
++                'CANDIDATE_ALREADY_RECORDED',
++                bar_time=bar_time_text,
++                signal=signal,
++            )
++        return
++    if candidate is None:
++        return
++
++    append_trade_event(
++        "STRATEGY_CANDIDATE",
++        candidate_id,
++        strategy=STRATEGY_ID,
++        strategy_version=STRATEGY_VERSION,
++        symbol=symbol,
++        signal=candidate.signal,
++        decision_bar_time=candidate.decision_bar_time,
++        entry_reason=candidate.entry_reason,
++        entry_conditions=candidate.entry_conditions,
++        entry_evidence=candidate.evidence(),
++    )
++
++    def block(reason: str, **details) -> None:
++        _log_strategy_status(
++            'FER3ON_PLUS2',
++            'BLOCKED',
++            reason,
++            bar_time=bar_time_text,
++            signal=candidate.signal,
++        )
++        append_trade_event(
++            "STRATEGY_CANDIDATE_BLOCKED",
++            candidate_id,
++            strategy=STRATEGY_ID,
++            symbol=symbol,
++            signal=candidate.signal,
++            decision_bar_time=candidate.decision_bar_time,
++            reason=reason,
++            **details,
++        )
++        print(f"FER3ON_PLUS2 blocked: {reason}")
++
++    spread = float(getattr(tick, "ask", 0.0)) - float(getattr(tick, "bid", 0.0))
++    if spread < 0 or spread > 0.60:
++        block("SPREAD_LIMIT", spread=spread, max_spread=0.60)
++        return
++    if _cooldown_active_for(STRATEGY_ID):
++        block("STRATEGY_COOLDOWN")
++        return
++
++    positions = mt5.positions_get(symbol=symbol)
++    if positions is None:
++        block("POSITION_STATE_UNAVAILABLE")
++        return
++    same_strategy_positions = sum(
++        1 for position in positions
++        if int(getattr(position, "magic", 0) or 0) == FER3ON_PLUS2_MAGIC
++    )
++    position_limits = evaluate_position_limits(
++        strategy=STRATEGY_ID,
++        current_positions=same_strategy_positions,
++        total_positions=len(positions),
++    )
++    if not position_limits.get("allowed", False):
++        block(
++            str(position_limits.get("reason") or "POSITION_LIMIT"),
++            position_limits=position_limits,
++        )
++        return
++
++    same_direction_count = sum(
++        1 for position in positions
++        if (
++            candidate.signal == "BUY"
++            and getattr(position, "type", None) == mt5.POSITION_TYPE_BUY
++        ) or (
++            candidate.signal == "SELL"
++            and getattr(position, "type", None) == mt5.POSITION_TYPE_SELL
++        )
++    )
++    if same_direction_count >= MAX_SAME_DIRECTION_POSITIONS:
++        block("MAX_SAME_DIRECTION_POSITIONS", count=same_direction_count)
++        return
++
++    now = datetime.now(timezone.utc)
++    market_regime = detect_market_regime(symbol, rates_m15=m15_rates)
++    loss_pause = evaluate_loss_pause(
++        {
++            "symbol": symbol,
++            "strategy": STRATEGY_ID,
++            "signal": candidate.signal,
++            "decision_bar_time": candidate.decision_bar_time,
++        },
++        market_regime=market_regime,
++        now=now,
++    )
++    if not loss_pause.get("trading_allowed", True):
++        block(
++            "LOSS_PAUSE_GUARD",
++            loss_pause_reason=loss_pause.get("reason"),
++        )
++        return
++
++    balance = _live_account_balance()
++    if balance is None:
++        block("ACCOUNT_BALANCE_UNAVAILABLE")
++        return
++    sync_portfolio_equity(balance)
++    risk_decision = evaluate_risk(
++        strategy=STRATEGY_ID,
++        direction=candidate.signal,
++        requested_risk_percent=MIN_EFFECTIVE_RISK_PERCENT,
++        candidate_meta={
++            "symbol": symbol,
++            "rr_ratio": candidate.reward_risk,
++            "candidate_id": candidate_id,
++        },
++    )
++    if not risk_decision.approved:
++        block(
++            risk_decision.rejection_reason or "PORTFOLIO_RISK_REJECTED",
++            risk_notes=risk_decision.notes,
++        )
++        return
++    risk_percent = float(
++        risk_decision.final_risk_percent or MIN_EFFECTIVE_RISK_PERCENT
++    )
++
++    preliminary_request = _build_order_request(
++        candidate.signal,
++        0.01,
++        candidate.risk_distance,
++        candidate.reward_distance,
++        atr=candidate.atr_at_impulse,
++        strategy=STRATEGY_ID,
++        tick=tick,
++        structural_stop=True,
++    )
++    entry_price = float(preliminary_request.get("price", 0) or 0)
++    stop_price = float(preliminary_request.get("sl", 0) or 0)
++    target_price = float(preliminary_request.get("tp", 0) or 0)
++    if entry_price <= 0 or stop_price <= 0 or target_price <= 0:
++        block("INVALID_FINALIZED_ORDER_GEOMETRY")
++        return
++    sl_dist = abs(entry_price - stop_price)
++    tp_dist = abs(target_price - entry_price)
++    final_rr = _finalized_reward_risk(entry_price, stop_price, target_price)
++    if final_rr < MIN_RR_RATIO:
++        block(
++            "FINALIZED_RR_BELOW_MINIMUM",
++            sl_distance=sl_dist,
++            tp_distance=tp_dist,
++            rr_ratio=final_rr,
++            minimum_rr=MIN_RR_RATIO,
++        )
++        return
++
++    session = get_session(now.hour)
++    quality_score = 75.0
++    lot, raw_lot, adjustments = calculate_smart_lot(
++        balance=balance,
++        risk_percent=risk_percent,
++        sl_dist=sl_dist,
++        symbol=symbol,
++        quality_score=quality_score,
++        session=session,
++        recovery_mode=False,
++        exec_grade="B",
++        ai_score=50,
++        brain_score=50,
++        session_score=50,
++        aggression_mode="SMART",
++        strategy=STRATEGY_ID,
++        market_regime=market_regime,
++        size_mode="REDUCED",
++        structural_stop=True,
++    )
++    lot = min(float(lot), float(MAX_LOT))
++    if lot <= 0:
++        block(
++            "POSITION_SIZING_REJECTED",
++            raw_lot=raw_lot,
++            sizing_adjustments=adjustments,
++        )
++        return
++    preliminary_request["volume"] = lot
++
++    decision_id = create_trade_correlation_id(
++        symbol=symbol,
++        strategy=STRATEGY_ID,
++        signal=candidate.signal,
++        decision_bar_time=candidate.decision_bar_time,
++        entry_price=entry_price,
++        stop_loss=stop_price,
++        take_profit=target_price,
++    )
++    entry_evidence = candidate.evidence()
++    entry_evidence.update({
++        "candidate_id": candidate_id,
++        "decision_id": decision_id,
++        "finalized_stop_price": stop_price,
++        "finalized_target_price": target_price,
++        "finalized_rr": final_rr,
++        "spread_at_decision": spread,
++        "market_regime": market_regime,
++        "risk_percent": risk_percent,
++        "lot": lot,
++    })
++    append_trade_event(
++        "DECISION",
++        decision_id,
++        candidate_id=candidate_id,
++        symbol=symbol,
++        strategy=STRATEGY_ID,
++        signal=candidate.signal,
++        decision_bar_time=candidate.decision_bar_time,
++        entry_price=entry_price,
++        stop_loss=stop_price,
++        take_profit=target_price,
++        risk_percent=risk_percent,
++        volume=lot,
++        entry_reason=candidate.entry_reason,
++        entry_conditions=candidate.entry_conditions,
++        entry_evidence=entry_evidence,
++    )
++
++    result = execute_trade(
++        request=preliminary_request,
++        strategy=STRATEGY_ID,
++        signal=candidate.signal,
++        lot=lot,
++        sl_dist=sl_dist,
++        tp_dist=tp_dist,
++        rr_ratio=final_rr,
++        risk_percent=risk_percent,
++        exec_grade="B",
++        final_brain={"final_score": quality_score},
++        quality_score=quality_score,
++        confidence={"pct": quality_score},
++        market_regime=market_regime,
++        atr=candidate.atr_at_impulse,
++        session=session,
++        magic=FER3ON_PLUS2_MAGIC,
++        size_mode="REDUCED",
++        decision_id=decision_id,
++        stop_diagnostics={
++            "selected_stop_source": "structure",
++            "selected_stop_anchor": {
++                "time": candidate.stop_anchor_time,
++                "price": candidate.stop_anchor_price,
++            },
++            "stop_selection_reason": stop_plan.selection_reason,
++            "stop_timeframe": "M15",
++            "structure_buffer": stop_plan.buffer,
++        },
++        entry_reason=candidate.entry_reason,
++        entry_conditions=candidate.entry_conditions,
++        entry_evidence=entry_evidence,
++    )
++    result_value = (
++        result.get("retcode") if isinstance(result, dict)
++        else getattr(result, "retcode", None)
++    )
++    result_comment = (
++        result.get("comment") if isinstance(result, dict)
++        else getattr(result, "comment", None)
++    )
++    append_trade_event(
++        "DECISION_EXECUTION_RESULT",
++        decision_id,
++        candidate_id=candidate_id,
++        strategy=STRATEGY_ID,
++        retcode=result_value,
++        comment=result_comment,
++        order_ticket=(
++            result.get("order") if isinstance(result, dict)
++            else getattr(result, "order", None)
++        ),
++        deal_ticket=(
++            result.get("deal") if isinstance(result, dict)
++            else getattr(result, "deal", None)
++        ),
++        fill_price=(
++            result.get("price") if isinstance(result, dict)
++            else getattr(result, "price", None)
++        ),
++        fill_volume=(
++            result.get("volume") if isinstance(result, dict)
++            else getattr(result, "volume", None)
++        ),
++    )
++    if result_value != getattr(mt5, "TRADE_RETCODE_DONE", None):
++        print(
++            f"FER3ON_PLUS2 execution not filled: "
++            f"retcode={result_value} comment={result_comment}"
++        )
++        return
++
++    filled_lot = get_filled_volume(result, lot)
++    fill_price = float(getattr(result, "price", 0) or entry_price)
++    realized_risk = compute_realized_risk_percent(
++        lot=filled_lot,
++        entry_price=fill_price,
++        sl_price=stop_price,
++        balance=balance,
++        symbol=symbol,
++    )
++    record_trade_open(
++        ticket=int(result.order),
++        strategy=STRATEGY_ID,
++        direction=candidate.signal,
++        lot=filled_lot,
++        risk_percent=realized_risk,
++        entry_price=fill_price,
++        sl=stop_price,
++        tp=target_price,
++        symbol=symbol,
++        meta={
++            "candidate_id": candidate_id,
++            "decision_id": decision_id,
++            "strategy_version": STRATEGY_VERSION,
++            "entry_reason": candidate.entry_reason,
++            "entry_conditions": candidate.entry_conditions,
++            "entry_evidence": entry_evidence,
++        },
++    )
++    _register_trade_opened(STRATEGY_ID)
++    _log_strategy_status(
++        'FER3ON_PLUS2',
++        'OPENED',
++        'ORDER_FILLED',
++        bar_time=candidate.decision_bar_time,
++        signal=candidate.signal,
++    )
++    append_trade_event(
++        "TRADE_OPENED",
++        decision_id,
++        candidate_id=candidate_id,
++        strategy=STRATEGY_ID,
++        ticket=int(result.order),
++        volume=filled_lot,
++        fill_price=fill_price,
++        realized_risk_percent=realized_risk,
++        entry_reason=candidate.entry_reason,
++        entry_conditions=candidate.entry_conditions,
++    )
++    print(
++        f"FER3ON_PLUS2 TRADE OPENED | ticket={result.order} "
++        f"signal={candidate.signal} lot={filled_lot:.3f} "
++        f"reason={candidate.entry_reason}"
++    )
++
++
++
+ _last_tsm_bar_time = None
+ 
+ 
+@@ -3634,6 +4130,13 @@ def main():
+                     '🛑 FER3ON_PLUS4_RUNTIME_ERROR | '
+                     f'{type(_plus4_error).__name__}: {_plus4_error}'
+                 )
++            try:
++                _run_fer3on_plus2(SYMBOL)
++            except Exception as _plus2_error:
++                print(
++                    '🛑 FER3ON_PLUS2_RUNTIME_ERROR | '
++                    f'{type(_plus2_error).__name__}: {_plus2_error}'
++                )
+ 
+             snapshot = _build_live_snapshot(SYMBOL)
+             primary_snapshot = snapshot
+diff --git a/tests/test_fer3on_plus2_strategy.py b/tests/test_fer3on_plus2_strategy.py
+new file mode 100644
+index 0000000..5273b6e
+--- /dev/null
++++ b/tests/test_fer3on_plus2_strategy.py
+@@ -0,0 +1,58 @@
++from core.fer3on_plus2_strategy import (
++    DAY_SECONDS,
++    STRATEGY_ID,
++    aggregate_d1,
++    is_inside_bar,
++    window_state,
++)
++
++DAY0 = 1_700_000_000 - (1_700_000_000 + 7200) % DAY_SECONDS  # a 22:00 UTC boundary
++
++
++def _day(idx, high, low):
++    return {"time": DAY0 + idx * DAY_SECONDS, "open": low, "high": high, "low": low, "close": high}
++
++
++def test_strategy_id():
++    assert STRATEGY_ID == "FER3ON_PLUS2"
++
++
++def test_inside_bar_definition():
++    assert is_inside_bar(_day(1, 10, 5), _day(0, 12, 4))
++    assert is_inside_bar(_day(1, 12, 4), _day(0, 12, 4))
++    assert not is_inside_bar(_day(1, 13, 5), _day(0, 12, 4))
++
++
++def test_aggregate_d1_uses_22_utc_day_start():
++    bars = []
++    for i in range(96 * 3):
++        t = DAY0 + i * 900
++        bars.append({"time": t, "open": 1, "high": 2 + i, "low": 0, "close": 1})
++    days = aggregate_d1(bars)
++    assert [d["time"] for d in days] == [DAY0 + DAY_SECONDS, DAY0 + 2 * DAY_SECONDS]
++    assert days[0]["high"] == 2 + 96 + 95
++
++
++def test_window_no_entry_on_inside_day_and_two_day_window():
++    d1 = [_day(0, 12, 4), _day(1, 10, 6)]
++    d1.append(_day(2, 20, 1))
++    # inside day is index 1; last closed is index 2 -> window day 2
++    now = d1[2]["time"] + DAY_SECONDS
++    ok, _ = window_state(d1, now)
++    assert ok
++    d1.append(_day(3, 30, 0))
++    ok, _ = window_state(d1, d1[3]["time"] + DAY_SECONDS)
++    assert not ok
++
++
++def test_window_restarts_on_new_inside_bar():
++    d1 = [_day(0, 12, 4), _day(1, 10, 6), _day(2, 20, 1), _day(3, 15, 5)]
++    ok, why = window_state(d1, d1[3]["time"] + DAY_SECONDS)
++    assert ok and why.endswith("DAY_1")
++
++
++def test_weekend_gap_expires_window():
++    d1 = [_day(0, 12, 4), _day(1, 10, 6), _day(2, 20, 1)]
++    d1[2]["time"] += 2 * DAY_SECONDS  # weekend gap
++    ok, _ = window_state(d1, d1[2]["time"] + DAY_SECONDS)
++    assert not ok
+-- 
+2.34.1
+

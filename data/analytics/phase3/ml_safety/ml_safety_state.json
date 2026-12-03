@@ -1,207 +1,15 @@
 {
   "version": "phase3.0",
-  "total_predictions": 1711,
-  "total_resolved": 25,
+  "total_predictions": 1735,
+  "total_resolved": 26,
   "correct_predictions": 14,
   "last_health_score": 50.0,
   "last_drift_magnitude": 0.0,
   "drift_alerts_count": 0,
   "retrain_recommendations": 0,
-  "last_check": 1795712082.0404065,
+  "last_check": 1796259595.5943623,
   "baseline_accuracy": null,
   "prediction_history": [
-    {
-      "prediction_score": 50.0,
-      "actual_outcome": null,
-      "strategy": "DAILY",
-      "session": "LONDON",
-      "regime": "RANGING",
-      "timestamp": 1795086890.2122405
-    },
-    {
-      "prediction_score": 50.0,
-      "actual_outcome": null,
-      "strategy": "DAILY",
-      "session": "LONDON",
-      "regime": "RANGING",
-      "timestamp": 1795088152.3586345
-    },
-    {
-      "prediction_score": 50.0,
-      "actual_outcome": null,
-      "strategy": "DAILY",
-      "session": "LONDON",
-      "regime": "RANGING",
-      "timestamp": 1795088213.0437555
-    },
-    {
-      "prediction_score": 50.0,
-      "actual_outcome": null,
-      "strategy": "DAILY",
-      "session": "LONDON",
-      "regime": "RANGING",
-      "timestamp": 1795088273.7022166
-    },
-    {
-      "prediction_score": 50.0,
-      "actual_outcome": null,
-      "strategy": "DAILY",
-      "session": "LONDON",
-      "regime": "RANGING",
-      "timestamp": 1795088334.4186616
-    },
-    {
-      "prediction_score": 50.0,
-      "actual_outcome": null,
-      "strategy": "DAILY",
-      "session": "LONDON",
-      "regime": "RANGING",
-      "timestamp": 1795088395.1321754
-    },
-    {
-      "prediction_score": 50.0,
-      "actual_outcome": null,
-      "strategy": "SMC",
-      "session": "NEWYORK",
-      "regime": "RANGING",
-      "timestamp": 1795095604.6836486
-    },
-    {
-      "prediction_score": 50.0,
-      "actual_outcome": null,
-      "strategy": "SMC",
-      "session": "NEWYORK",
-      "regime": "RANGING",
-      "timestamp": 1795095727.0718687
-    },
-    {
-      "prediction_score": 50.0,
-      "actual_outcome": null,
-      "strategy": "SMC",
-      "session": "NEWYORK",
-      "regime": "RANGING",
-      "timestamp": 1795095784.143168
-    },
-    {
-      "prediction_score": 50.0,
-      "actual_outcome": null,
-      "strategy": "SMC",
-      "session": "NEWYORK",
-      "regime": "RANGING",
-      "timestamp": 1795095844.026885
-    },
-    {
-      "prediction_score": 50.0,
-      "actual_outcome": null,
-      "strategy": "SMC",
-      "session": "OFF_HOURS",
-      "regime": "TRENDING",
-      "timestamp": 1795131347.4015546
-    },
-    {
-      "prediction_score": 50.0,
-      "actual_outcome": null,
-      "strategy": "SMC",
-      "session": "OFF_HOURS",
-      "regime": "TRENDING",
-      "timestamp": 1795131406.8309684
-    },
-    {
-      "prediction_score": 50.0,
-      "actual_outcome": null,
-      "strategy": "SMC",
-      "session": "OFF_HOURS",
-      "regime": "TRENDING",
-      "timestamp": 1795131466.824043
-    },
-    {
-      "prediction_score": 50.0,
-      "actual_outcome": null,
-      "strategy": "SMC",
-      "session": "OFF_HOURS",
-      "regime": "TRENDING",
-      "timestamp": 1795131526.7810261
-    },
-    {
-      "prediction_score": 50.0,
-      "actual_outcome": null,
-      "strategy": "SMC",
-      "session": "OFF_HOURS",
-      "regime": "TRENDING",
-      "timestamp": 1795131586.8685608
-    },
-    {
-      "prediction_score": 50.0,
-      "actual_outcome": null,
-      "strategy": "SMC",
-      "session": "NEWYORK",
-      "regime": "RANGING",
-      "timestamp": 1795190723.039442
-    },
-    {
-      "prediction_score": 50.0,
-      "actual_outcome": null,
-      "strategy": "SMC",
-      "session": "NEWYORK",
-      "regime": "TRENDING",
-      "timestamp": 1795197027.26075
-    },
-    {
-      "prediction_score": 50.0,
-      "actual_outcome": null,
-      "strategy": "SMC",
-      "session": "NEWYORK",
-      "regime": "TRENDING",
-      "timestamp": 1795197087.2903543
-    },
-    {
-      "prediction_score": 50.0,
-      "actual_outcome": null,
-      "strategy": "SMC",
-      "session": "NEWYORK",
-      "regime": "TRENDING",
-      "timestamp": 1795197147.2846165
-    },
-    {
-      "prediction_score": 50.0,
-      "actual_outcome": null,
-      "strategy": "SMC",
-      "session": "NEWYORK",
-      "regime": "TRENDING",
-      "timestamp": 1795197207.2155242
-    },
-    {
-      "prediction_score": 50.0,
-      "actual_outcome": null,
-      "strategy": "SMC",
-      "session": "NEWYORK",
-      "regime": "TRENDING",
-      "timestamp": 1795197267.2112947
-    },
-    {
-      "prediction_score": 50.0,
-      "actual_outcome": null,
-      "strategy": "SMC",
-      "session": "OFF_HOURS",
-      "regime": "TRENDING",
-      "timestamp": 1795197927.805004
-    },
-    {
-      "prediction_score": 50.0,
-      "actual_outcome": null,
-      "strategy": "SMC",
-      "session": "OFF_HOURS",
-      "regime": "TRENDING",
-      "timestamp": 1795197987.8247955
-    },
-    {
-      "prediction_score": 50.0,
-      "actual_outcome": null,
-      "strategy": "SMC",
-      "session": "OFF_HOURS",
-      "regime": "TRENDING",
-      "timestamp": 1795198047.7925544
-    },
     {
       "prediction_score": 50.0,
       "actual_outcome": null,
@@ -1609,6 +1417,198 @@
       "session": "NEWYORK",
       "regime": "RANGING",
       "timestamp": 1795712082.0280244
+    },
+    {
+      "prediction_score": 50.0,
+      "actual_outcome": null,
+      "strategy": "SMC",
+      "session": "OFF_HOURS",
+      "regime": "RANGING",
+      "timestamp": 1795996518.2925808
+    },
+    {
+      "prediction_score": 50.0,
+      "actual_outcome": null,
+      "strategy": "DAILY",
+      "session": "OFF_HOURS",
+      "regime": "TRENDING",
+      "timestamp": 1796081406.9087725
+    },
+    {
+      "prediction_score": 50.0,
+      "actual_outcome": null,
+      "strategy": "DAILY",
+      "session": "ASIA",
+      "regime": "TRENDING",
+      "timestamp": 1796087412.3965747
+    },
+    {
+      "prediction_score": 50.0,
+      "actual_outcome": null,
+      "strategy": "SMC",
+      "session": "OFF_HOURS",
+      "regime": "TRENDING",
+      "timestamp": 1796158207.6693141
+    },
+    {
+      "prediction_score": 50.0,
+      "actual_outcome": null,
+      "strategy": "SMC",
+      "session": "OFF_HOURS",
+      "regime": "TRENDING",
+      "timestamp": 1796168417.378082
+    },
+    {
+      "prediction_score": 50.0,
+      "actual_outcome": null,
+      "strategy": "SMC",
+      "session": "OFF_HOURS",
+      "regime": "TRENDING",
+      "timestamp": 1796168477.113126
+    },
+    {
+      "prediction_score": 50.0,
+      "actual_outcome": null,
+      "strategy": "SMC",
+      "session": "OFF_HOURS",
+      "regime": "TRENDING",
+      "timestamp": 1796168537.1003678
+    },
+    {
+      "prediction_score": 50.0,
+      "actual_outcome": null,
+      "strategy": "SMC",
+      "session": "OFF_HOURS",
+      "regime": "TRENDING",
+      "timestamp": 1796168597.4241421
+    },
+    {
+      "prediction_score": 50.0,
+      "actual_outcome": null,
+      "strategy": "SMC",
+      "session": "OFF_HOURS",
+      "regime": "TRENDING",
+      "timestamp": 1796168657.1364732
+    },
+    {
+      "prediction_score": 50.0,
+      "actual_outcome": null,
+      "strategy": "SMC",
+      "session": "ASIA",
+      "regime": "TRENDING",
+      "timestamp": 1796177430.8910573
+    },
+    {
+      "prediction_score": 50.0,
+      "actual_outcome": null,
+      "strategy": "SMC",
+      "session": "ASIA",
+      "regime": "TRENDING",
+      "timestamp": 1796177490.6675434
+    },
+    {
+      "prediction_score": 50.0,
+      "actual_outcome": null,
+      "strategy": "SMC",
+      "session": "ASIA",
+      "regime": "TRENDING",
+      "timestamp": 1796177550.5643685
+    },
+    {
+      "prediction_score": 50.0,
+      "actual_outcome": null,
+      "strategy": "SMC",
+      "session": "ASIA",
+      "regime": "TRENDING",
+      "timestamp": 1796177610.8508043
+    },
+    {
+      "prediction_score": 50.0,
+      "actual_outcome": null,
+      "strategy": "SMC",
+      "session": "ASIA",
+      "regime": "TRENDING",
+      "timestamp": 1796177670.586757
+    },
+    {
+      "prediction_score": 50.0,
+      "actual_outcome": null,
+      "strategy": "SMC",
+      "session": "ASIA",
+      "regime": "TRENDING",
+      "timestamp": 1796181034.7000887
+    },
+    {
+      "prediction_score": 50.0,
+      "actual_outcome": null,
+      "strategy": "SMC",
+      "session": "ASIA",
+      "regime": "TRENDING",
+      "timestamp": 1796181097.3084033
+    },
+    {
+      "prediction_score": 50.0,
+      "actual_outcome": null,
+      "strategy": "SMC",
+      "session": "ASIA",
+      "regime": "TRENDING",
+      "timestamp": 1796181154.4872117
+    },
+    {
+      "prediction_score": 50.0,
+      "actual_outcome": null,
+      "strategy": "SMC",
+      "session": "ASIA",
+      "regime": "TRENDING",
+      "timestamp": 1796181214.8520775
+    },
+    {
+      "prediction_score": 50.0,
+      "actual_outcome": null,
+      "strategy": "SMC",
+      "session": "ASIA",
+      "regime": "TRENDING",
+      "timestamp": 1796181274.7557738
+    },
+    {
+      "prediction_score": 50.0,
+      "actual_outcome": null,
+      "strategy": "SMC",
+      "session": "ASIA",
+      "regime": "TRENDING",
+      "timestamp": 1796259356.3989446
+    },
+    {
+      "prediction_score": 50.0,
+      "actual_outcome": null,
+      "strategy": "SMC",
+      "session": "ASIA",
+      "regime": "TRENDING",
+      "timestamp": 1796259415.5484176
+    },
+    {
+      "prediction_score": 50.0,
+      "actual_outcome": null,
+      "strategy": "SMC",
+      "session": "ASIA",
+      "regime": "TRENDING",
+      "timestamp": 1796259475.8509288
+    },
+    {
+      "prediction_score": 50.0,
+      "actual_outcome": null,
+      "strategy": "SMC",
+      "session": "ASIA",
+      "regime": "TRENDING",
+      "timestamp": 1796259535.6307266
+    },
+    {
+      "prediction_score": 50.0,
+      "actual_outcome": null,
+      "strategy": "SMC",
+      "session": "ASIA",
+      "regime": "TRENDING",
+      "timestamp": 1796259595.5715723
     }
   ]
 }

@@ -1,381 +1,48 @@
 {
   "version": "7.0",
-  "total_trades": 27,
-  "wins": 16,
-  "losses": 11,
-  "last_tune_at_trade": 15,
+  "total_trades": 1,
+  "wins": 0,
+  "losses": 1,
+  "last_tune_at_trade": 0,
   "offsets": {
-    "composite_full": 0.0,
-    "composite_reduced": 0.0,
-    "composite_micro": 0.0
+    "composite_full": 0,
+    "composite_reduced": 0,
+    "composite_micro": 0
   },
   "recent_results": [
     {
-      "ts": 1794309603,
-      "strategy": "TSM",
-      "session": "LONDON",
-      "regime": "UNKNOWN",
-      "signal": "SELL",
-      "composite": 0.0,
-      "size_mode": "SYNC",
-      "pnl": -8.9,
-      "win": false
-    },
-    {
-      "ts": 1794318900,
-      "strategy": "DAILY",
-      "session": "NEWYORK",
-      "regime": "UNKNOWN",
-      "signal": "BUY",
-      "composite": 0.0,
-      "size_mode": "SYNC",
-      "pnl": 18.88,
-      "win": true
-    },
-    {
-      "ts": 1794393323,
-      "strategy": "IMPULSE_RETEST",
-      "session": "OFF_HOURS",
-      "regime": "UNKNOWN",
-      "signal": "BUY",
-      "composite": 0.0,
-      "size_mode": "SYNC",
-      "pnl": 28.43,
-      "win": true
-    },
-    {
-      "ts": 1794393323,
-      "strategy": "FER3ON_PLUS4",
-      "session": "OFF_HOURS",
-      "regime": "UNKNOWN",
-      "signal": "BUY",
-      "composite": 0.0,
-      "size_mode": "SYNC",
-      "pnl": 15.7,
-      "win": true
-    },
-    {
-      "ts": 1794439843,
-      "strategy": "DAILY",
-      "session": "ASIA",
-      "regime": "UNKNOWN",
-      "signal": "BUY",
-      "composite": 0.0,
-      "size_mode": "SYNC",
-      "pnl": -7.74,
-      "win": false
-    },
-    {
-      "ts": 1794482442,
-      "strategy": "TSM",
-      "session": "LONDON",
-      "regime": "UNKNOWN",
-      "signal": "BUY",
-      "composite": 0.0,
-      "size_mode": "SYNC",
-      "pnl": 40.08,
-      "win": true
-    },
-    {
-      "ts": 1794534581,
-      "strategy": "DAILY",
-      "session": "NEWYORK",
-      "regime": "UNKNOWN",
-      "signal": "BUY",
-      "composite": 0.0,
-      "size_mode": "SYNC",
-      "pnl": 91.54,
-      "win": true
-    },
-    {
-      "ts": 1794582960,
-      "strategy": "IMPULSE_RETEST",
-      "session": "NEWYORK",
-      "regime": "UNKNOWN",
-      "signal": "SELL",
-      "composite": 0.0,
-      "size_mode": "SYNC",
-      "pnl": -28.89,
-      "win": false
-    },
-    {
-      "ts": 1794792465,
-      "strategy": "DAILY",
-      "session": "ASIA",
-      "regime": "UNKNOWN",
-      "signal": "BUY",
-      "composite": 0.0,
-      "size_mode": "SYNC",
-      "pnl": -35.49,
-      "win": false
-    },
-    {
-      "ts": 1794898805,
+      "ts": 1796158208,
       "strategy": "IMPULSE_RETEST",
       "session": "ASIA",
       "regime": "UNKNOWN",
       "signal": "BUY",
       "composite": 0.0,
       "size_mode": "SYNC",
-      "pnl": -33.46,
-      "win": false
-    },
-    {
-      "ts": 1795026345,
-      "strategy": "DAILY",
-      "session": "OFF_HOURS",
-      "regime": "UNKNOWN",
-      "signal": "BUY",
-      "composite": 0.0,
-      "size_mode": "SYNC",
-      "pnl": 67.06,
-      "win": true
-    },
-    {
-      "ts": 1795050643,
-      "strategy": "DAILY",
-      "session": "OFF_HOURS",
-      "regime": "UNKNOWN",
-      "signal": "BUY",
-      "composite": 0.0,
-      "size_mode": "SYNC",
-      "pnl": -25.56,
-      "win": false
-    },
-    {
-      "ts": 1795131347,
-      "strategy": "DAILY",
-      "session": "NEWYORK",
-      "regime": "UNKNOWN",
-      "signal": "BUY",
-      "composite": 0.0,
-      "size_mode": "SYNC",
-      "pnl": 67.35,
-      "win": true
-    },
-    {
-      "ts": 1795134480,
-      "strategy": "IMPULSE_RETEST",
-      "session": "OFF_HOURS",
-      "regime": "UNKNOWN",
-      "signal": "BUY",
-      "composite": 0.0,
-      "size_mode": "SYNC",
-      "pnl": 68.52,
-      "win": true
-    },
-    {
-      "ts": 1795393621,
-      "strategy": "DAILY",
-      "session": "OFF_HOURS",
-      "regime": "UNKNOWN",
-      "signal": "BUY",
-      "composite": 0.0,
-      "size_mode": "SYNC",
-      "pnl": -56.71,
-      "win": false
-    },
-    {
-      "ts": 1795393622,
-      "strategy": "IMPULSE_RETEST",
-      "session": "ASIA",
-      "regime": "UNKNOWN",
-      "signal": "BUY",
-      "composite": 0.0,
-      "size_mode": "SYNC",
-      "pnl": 16.52,
-      "win": true
-    },
-    {
-      "ts": 1795484140,
-      "strategy": "IMPULSE_RETEST",
-      "session": "NEWYORK",
-      "regime": "UNKNOWN",
-      "signal": "SELL",
-      "composite": 0.0,
-      "size_mode": "SYNC",
-      "pnl": 78.65,
-      "win": true
-    },
-    {
-      "ts": 1795510865,
-      "strategy": "DAILY",
-      "session": "LONDON",
-      "regime": "UNKNOWN",
-      "signal": "BUY",
-      "composite": 0.0,
-      "size_mode": "SYNC",
-      "pnl": 12.94,
-      "win": true
-    },
-    {
-      "ts": 1795534817,
-      "strategy": "IMPULSE_RETEST",
-      "session": "LONDON",
-      "regime": "UNKNOWN",
-      "signal": "SELL",
-      "composite": 0.0,
-      "size_mode": "SYNC",
-      "pnl": 19.5,
-      "win": true
-    },
-    {
-      "ts": 1795534817,
-      "strategy": "DAILY",
-      "session": "LONDON",
-      "regime": "UNKNOWN",
-      "signal": "BUY",
-      "composite": 0.0,
-      "size_mode": "SYNC",
-      "pnl": -23.65,
-      "win": false
-    },
-    {
-      "ts": 1795571160,
-      "strategy": "MANUAL",
-      "session": "ASIA",
-      "regime": "UNKNOWN",
-      "signal": "BUY",
-      "composite": 0.0,
-      "size_mode": "SYNC",
-      "pnl": 8.7,
-      "win": true
-    },
-    {
-      "ts": 1795581619,
-      "strategy": "MANUAL",
-      "session": "ASIA",
-      "regime": "UNKNOWN",
-      "signal": "BUY",
-      "composite": 0.0,
-      "size_mode": "SYNC",
-      "pnl": -89.65,
-      "win": false
-    },
-    {
-      "ts": 1795581619,
-      "strategy": "MANUAL",
-      "session": "ASIA",
-      "regime": "UNKNOWN",
-      "signal": "SELL",
-      "composite": 0.0,
-      "size_mode": "SYNC",
-      "pnl": 161.8,
-      "win": true
-    },
-    {
-      "ts": 1795581619,
-      "strategy": "MANUAL",
-      "session": "ASIA",
-      "regime": "UNKNOWN",
-      "signal": "SELL",
-      "composite": 0.0,
-      "size_mode": "SYNC",
-      "pnl": 65.45,
-      "win": true
-    },
-    {
-      "ts": 1795623960,
-      "strategy": "MANUAL",
-      "session": "ASIA",
-      "regime": "UNKNOWN",
-      "signal": "SELL",
-      "composite": 0.0,
-      "size_mode": "SYNC",
-      "pnl": -101.95,
-      "win": false
-    },
-    {
-      "ts": 1795624504,
-      "strategy": "DAILY",
-      "session": "NEWYORK",
-      "regime": "UNKNOWN",
-      "signal": "BUY",
-      "composite": 0.0,
-      "size_mode": "SYNC",
-      "pnl": 99.42,
-      "win": true
-    },
-    {
-      "ts": 1795656938,
-      "strategy": "DAILY",
-      "session": "OFF_HOURS",
-      "regime": "UNKNOWN",
-      "signal": "BUY",
-      "composite": 0.0,
-      "size_mode": "SYNC",
-      "pnl": -77.48,
+      "pnl": -34.9,
       "win": false
     }
   ],
   "per_strategy": {
-    "TSM": {
-      "trades": 2,
-      "wins": 1,
-      "pnl": 31.18
-    },
-    "DAILY": {
-      "trades": 12,
-      "wins": 6,
-      "pnl": 130.56
-    },
     "IMPULSE_RETEST": {
-      "trades": 7,
-      "wins": 5,
-      "pnl": 149.27
-    },
-    "FER3ON_PLUS4": {
       "trades": 1,
-      "wins": 1,
-      "pnl": 15.7
-    },
-    "MANUAL": {
-      "trades": 5,
-      "wins": 3,
-      "pnl": 44.35
+      "wins": 0,
+      "pnl": -34.9
     }
   },
   "per_session": {
-    "LONDON": {
-      "trades": 5,
-      "wins": 3,
-      "pnl": 39.97
-    },
-    "NEWYORK": {
-      "trades": 6,
-      "wins": 5,
-      "pnl": 326.95
-    },
-    "OFF_HOURS": {
-      "trades": 7,
-      "wins": 4,
-      "pnl": 19.96
-    },
     "ASIA": {
-      "trades": 9,
-      "wins": 4,
-      "pnl": -15.82
+      "trades": 1,
+      "wins": 0,
+      "pnl": -34.9
     }
   },
   "per_regime": {
     "UNKNOWN": {
-      "trades": 27,
-      "wins": 16,
-      "pnl": 371.06
+      "trades": 1,
+      "wins": 0,
+      "pnl": -34.9
     }
   },
-  "updated_at": 1795656938,
-  "tune_log": [
-    {
-      "ts": 1795393621,
-      "wr": 0.533,
-      "expectancy": 13.3873,
-      "direction": 0,
-      "offsets": {
-        "composite_full": 0.0,
-        "composite_reduced": 0.0,
-        "composite_micro": 0.0
-      }
-    }
-  ]
+  "updated_at": 1796158208,
+  "tune_log": []
 }

@@ -1,0 +1,28 @@
+diff --git a/config.env.example b/config.env.example
+index de6e197..2abcbf9 100644
+--- a/config.env.example
++++ b/config.env.example
+@@ -12,3 +12,7 @@ MT5_PASSWORD=
+ ALLOW_LIVE_TRADING=False
+ FER3ON_SHADOW_ONLY=True
+ FER3ON_TRADING_ENABLED=False
++
++# SMC strategy: disabled by default (2026-12-01, no replay edge at real cost).
++# Code remains in place; set to True to re-enable.
++FER3ON_SMC_ENABLED=False
+diff --git a/core/settings.py b/core/settings.py
+index 5502114..bceade6 100644
+--- a/core/settings.py
++++ b/core/settings.py
+@@ -654,8 +654,10 @@ FER3ON_PLUS2_RUNTIME_ENABLED = os.getenv(
+ FER3ON_PLUS4_RUNTIME_ENABLED = os.getenv(
+     'FER3ON_PLUS4_ENABLED', 'True'
+ ).lower() in ('true', '1', 'yes')
++# SMC disabled by default 2026-12-01: replay with documented definitions showed
++# no edge at real cost. Code stays in place; set FER3ON_SMC_ENABLED=True to re-enable.
+ SMC_RUNTIME_ENABLED = os.getenv(
+-    'FER3ON_SMC_ENABLED', 'True'
++    'FER3ON_SMC_ENABLED', 'False'
+ ).lower() in ('true', '1', 'yes')
+ SMC_LIMIT_ORDER_EXPIRY_SECONDS = 15 * 60
+ SHADOW_RUN_MAX_CYCLES = max(0, int(os.getenv('FER3ON_SHADOW_MAX_CYCLES', '0') or 0))
