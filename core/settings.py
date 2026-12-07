@@ -654,10 +654,12 @@ FER3ON_PLUS2_RUNTIME_ENABLED = os.getenv(
 FER3ON_PLUS4_RUNTIME_ENABLED = os.getenv(
     'FER3ON_PLUS4_ENABLED', 'True'
 ).lower() in ('true', '1', 'yes')
-# SMC disabled by default 2026-12-01: replay with documented definitions showed
-# no edge at real cost. Code stays in place; set FER3ON_SMC_ENABLED=True to re-enable.
+# SMC enabled by default 2026-12-04: the V2 entry gate (UNALIGNED setups
+# admitted) passed the last-chance replay: unmanaged 784 trades, +$1,115.95,
+# PF 1.21 against the strict gate's 503 / +$128.47 / PF 1.04.
+# Set FER3ON_SMC_ENABLED=False to disable.
 SMC_RUNTIME_ENABLED = os.getenv(
-    'FER3ON_SMC_ENABLED', 'False'
+    'FER3ON_SMC_ENABLED', 'True'
 ).lower() in ('true', '1', 'yes')
 SMC_LIMIT_ORDER_EXPIRY_SECONDS = 15 * 60
 SHADOW_RUN_MAX_CYCLES = max(0, int(os.getenv('FER3ON_SHADOW_MAX_CYCLES', '0') or 0))
