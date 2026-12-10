@@ -1,0 +1,49 @@
+import sys, json, pickle, time, os
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import replay
+
+STATE = os.path.join(replay.OUT_DIR, "replay_state.pkl")
+RESULT = os.path.join(replay.OUT_DIR, "replay_result.json")
+chunk_idx = int(sys.argv[1]); n_chunks = int(sys.argv[2])
+starts = replay.FEED["M5_starts"]
+total = len(starts)
+per = total // n_chunks + 1
+i0, i1 = chunk_idx * per, min(total, (chunk_idx + 1) * per)
+if i0 >= total:
+    print("nothing to do"); sys.exit(0)
+
+if os.path.exists(STATE):
+    with open(STATE, "rb") as f:
+        st = pickle.load(f)
+    replay.OPEN.extend(st["OPEN"])
+    replay.FAKE.positions.extend(st["positions"])
+    replay.pendings.extend(st["pendings"])
+    replay.REPLAY["last_open"].update(st["last_open"])
+    replay.REPLAY["closed"].extend(st["closed"])
+    replay.trades.extend(st["trades"])
+    replay.skip_reasons.update(st["skip_reasons"])
+    replay._ticket[0] = st["ticket"]
+    state = st["state"]
+else:
+    state = None
+
+t0 = time.time()
+replay.run(start_epoch=starts[i0], end_epoch=starts[i1 - 1] + 300, state=state)
+dt = time.time() - t0
+
+with open(STATE, "wb") as f:
+    pickle.dump({
+        "OPEN": replay.OPEN, "positions": replay.FAKE.positions,
+        "pendings": replay.pendings, "last_open": replay.REPLAY["last_open"],
+        "closed": replay.REPLAY["closed"], "trades": replay.trades,
+        "skip_reasons": replay.skip_reasons, "ticket": replay._ticket[0],
+        "state": state,
+    }, f)
+out = {
+    "runtime_sec": dt,
+    "trades": replay.trades,
+    "skip_reasons": {f"{a}|{b}": n for (a, b), n in replay.skip_reasons.items()},
+}
+with open(RESULT, "w") as f:
+    json.dump(out, f)
+print(f"CHUNK {chunk_idx} done in {dt:.0f}s | trades so far: {len(replay.trades)} | bars {i0}-{i1}")
