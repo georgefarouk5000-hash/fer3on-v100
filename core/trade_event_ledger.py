@@ -106,6 +106,7 @@ def build_mt5_trade_comment(strategy: str, correlation_id: str) -> str:
         "TSM": "T",
         "BOS": "B",
         "FER3ON_PLUS4": "P",
+        "FER3ON_PLUS2": "Q",
     }.get(str(strategy or "").upper(), "S")
     return f"F3-{strategy_code}-{str(correlation_id)[:24]}"[:31]
 

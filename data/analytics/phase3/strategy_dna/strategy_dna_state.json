@@ -25,13 +25,13 @@
     },
     "UNKNOWN": {
       "strategy": "UNKNOWN",
-      "total_trades": 24,
+      "total_trades": 25,
       "wins": 14,
-      "losses": 10,
-      "win_rate": 0.5833333333333334,
+      "losses": 11,
+      "win_rate": 0.56,
       "avg_profit": 54.31142857142857,
-      "avg_loss": 32.771,
-      "expectancy": 18.0271,
+      "avg_loss": 32.96454545454546,
+      "expectancy": 15.91,
       "recent_results": [
         {
           "win": true,
@@ -176,15 +176,21 @@
           "profit": -77.48,
           "session": "ASIA",
           "regime": "TRENDING"
+        },
+        {
+          "win": false,
+          "profit": -34.9,
+          "session": "OFF_HOURS",
+          "regime": "TRENDING"
         }
       ],
-      "recent_win_rate": 0.5833333333333334,
+      "recent_win_rate": 0.56,
       "best_session": "LONDON",
       "best_regime": "TRENDING",
-      "dna_score": 67.4
+      "dna_score": 66.1
     }
   },
   "last_ranked_at": 0,
-  "total_updates": 25,
-  "last_updated": 1795656939.3307917
+  "total_updates": 26,
+  "last_updated": 1796158209.4303946
 }

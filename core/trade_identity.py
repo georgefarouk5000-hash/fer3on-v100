@@ -9,6 +9,7 @@ from core.settings import (
     TSM_MAGIC,
     LEGACY_BOS_MAGIC,
     FER3ON_PLUS4_MAGIC,
+    FER3ON_PLUS2_MAGIC,
     RECOVERY_MAGIC,
     SURVIVAL_MAGIC,
 )
@@ -20,6 +21,7 @@ STRATEGY_TO_MAGIC = {
     "IMPULSE_RETEST": int(IMPULSE_RETEST_MAGIC),
     "TSM": int(TSM_MAGIC),
     "FER3ON_PLUS4": int(FER3ON_PLUS4_MAGIC),
+    "FER3ON_PLUS2": int(FER3ON_PLUS2_MAGIC),
     # AUDIT FIX: registered so magic_from_strategy()/resolve_trade_identity()
     # resolve these correctly if any of the orphaned RECOVERY/SURVIVAL
     # modules is ever wired into a live entry path -- see core/settings.py's

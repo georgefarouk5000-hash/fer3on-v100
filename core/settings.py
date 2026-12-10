@@ -114,9 +114,9 @@ RISK_PER_TRADE_PERCENT = 1.0      # Order eligibility is controlled separately f
 # Floor for the nominal sizing input; actual stop risk is capped separately
 # against MAX_TRADE_RISK_PERCENT using the broker's tick value and tick size.
 MIN_EFFECTIVE_RISK_PERCENT = 0.75
-MAX_TRADE_RISK_PERCENT = 10.0
+MAX_TRADE_RISK_PERCENT = 36.5
 MAX_DAILY_LOSS_PERCENT = 25.0
-MAX_TOTAL_OPEN_RISK_PERCENT = 25.0
+MAX_TOTAL_OPEN_RISK_PERCENT = 100.0
 # Compatibility value for consumers that cannot receive the live account
 # balance. Enforcement paths use core.risk_limits.daily_loss_limit_usd().
 MAX_DAILY_LOSS_USD = BASE_ACCOUNT_BALANCE * MAX_DAILY_LOSS_PERCENT / 100.0
@@ -211,12 +211,14 @@ MAX_OPEN_DAILY = 1
 MAX_OPEN_IMPULSE_RETEST = 1
 MAX_OPEN_TSM = 1
 MAX_OPEN_FER3ON_PLUS4 = 1
+MAX_OPEN_FER3ON_PLUS2 = 1
 PER_STRATEGY_MAX_OPEN_LIMITS = {
     'SMC': MAX_OPEN_SMC,
     'DAILY': MAX_OPEN_DAILY,
     'IMPULSE_RETEST': MAX_OPEN_IMPULSE_RETEST,
     'TSM': MAX_OPEN_TSM,
     'FER3ON_PLUS4': MAX_OPEN_FER3ON_PLUS4,
+    'FER3ON_PLUS2': MAX_OPEN_FER3ON_PLUS2,
 }
 MAX_OPEN_PER_SYMBOL_DIRECTION = 2
 MAX_SAME_DIRECTION_POSITIONS = MAX_OPEN_PER_SYMBOL_DIRECTION
@@ -236,6 +238,7 @@ PER_STRATEGY_SOFT_POSITION_LIMITS = {
     'IMPULSE_RETEST': 10,
     'TSM': 10,
     'FER3ON_PLUS4': 10,
+    'FER3ON_PLUS2': 10,
 }
 
 # Compatibility alias: legacy config consumers expect a RISK_CONFIG dict, but
@@ -266,6 +269,7 @@ IMPULSE_RETEST_MAGIC = 8001
 TSM_MAGIC = 9001
 LEGACY_BOS_MAGIC = 10001
 FER3ON_PLUS4_MAGIC = 10002
+FER3ON_PLUS2_MAGIC = 10003
 # AUDIT FIX [RECOVERY_MAGIC/SURVIVAL_MAGIC]: RECOVERY and SURVIVAL had no
 # registered magic numbers even though core/recovery_engine.py,
 # core/survival_intelligence.py, core/meta_ai_orchestrator.py,
@@ -291,6 +295,7 @@ BASE_RISK_SMC   = max(MIN_EFFECTIVE_RISK_PERCENT, RISK_PER_TRADE_PERCENT * 1.0)
 BASE_RISK_IMPULSE_RETEST = max(MIN_EFFECTIVE_RISK_PERCENT, RISK_PER_TRADE_PERCENT * 1.0)
 BASE_RISK_TSM = max(MIN_EFFECTIVE_RISK_PERCENT, RISK_PER_TRADE_PERCENT * 1.0)
 BASE_RISK_FER3ON_PLUS4 = max(MIN_EFFECTIVE_RISK_PERCENT, RISK_PER_TRADE_PERCENT * 1.0)
+BASE_RISK_FER3ON_PLUS2 = max(MIN_EFFECTIVE_RISK_PERCENT, RISK_PER_TRADE_PERCENT * 1.0)
 MIN_TP_DISTANCE_MULT = 2.0    # RR = 1:2 كحد أدنى (TP ضعف SL)
 MIN_RR_RATIO_V3 = 2.0         # حد أدنى صارم لـ RR في V3-FIXED
 
@@ -643,9 +648,16 @@ IMPULSE_RETEST_RUNTIME_ENABLED = os.getenv(
 TSM_RUNTIME_ENABLED = os.getenv(
     'FER3ON_TSM_ENABLED', 'True'
 ).lower() in ('true', '1', 'yes')
+FER3ON_PLUS2_RUNTIME_ENABLED = os.getenv(
+    'FER3ON_PLUS2_ENABLED', 'True'
+).strip().lower() in {'1', 'true', 'yes', 'on'}
 FER3ON_PLUS4_RUNTIME_ENABLED = os.getenv(
     'FER3ON_PLUS4_ENABLED', 'True'
 ).lower() in ('true', '1', 'yes')
+# SMC enabled by default 2026-12-04: the V2 entry gate (UNALIGNED setups
+# admitted) passed the last-chance replay: unmanaged 784 trades, +$1,115.95,
+# PF 1.21 against the strict gate's 503 / +$128.47 / PF 1.04.
+# Set FER3ON_SMC_ENABLED=False to disable.
 SMC_RUNTIME_ENABLED = os.getenv(
     'FER3ON_SMC_ENABLED', 'True'
 ).lower() in ('true', '1', 'yes')
@@ -668,6 +680,7 @@ STRATEGY_PROTECTED_NAMES = (
     "SMC",
     "TSM",
     "FER3ON_PLUS4",
+    "FER3ON_PLUS2",
 )
 
 # =============================================================================

@@ -21,7 +21,6 @@ from core.smc_entry_engine import (
     get_entry_grade_bonus,
     should_allow_smc_entry,
     _grade_smc,
-    _inside_zone,
 )
 
 

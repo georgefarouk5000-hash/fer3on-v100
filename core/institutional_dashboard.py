@@ -57,8 +57,15 @@ def _compute_sortino(profits):
 def _group_pnl(rows, key_prefix_len):
     grouped = defaultdict(float)
     for row in rows:
+        date_source = str(row.get("date_source") or "").upper()
         stamp = str(row.get("date", row.get("timestamp", "")))
-        key = stamp[:key_prefix_len] if stamp else "UNKNOWN"
+        if (
+            not stamp
+            or date_source in {"MISSING", "UNRESOLVED"}
+        ):
+            key = "UNKNOWN"
+        else:
+            key = stamp[:key_prefix_len]
         grouped[key] += _safe_profit(row)
     return {k: round(v, 2) for k, v in sorted(grouped.items())}
 
@@ -172,7 +179,13 @@ def build_v2_dashboard_snapshot(rows=None):
 def build_daily_report():
     today_str = date.today().isoformat()
     rows = load_memory_records()
-    today_trades = [r for r in rows if str(r.get("date", "")).startswith(today_str)]
+    today_trades = [
+        r
+        for r in rows
+        if str(r.get("date", "")).startswith(today_str)
+        and str(r.get("date_source", "")).upper()
+        not in {"MISSING", "UNRESOLVED"}
+    ]
     if not today_trades:
         return _empty_report(today_str)
 

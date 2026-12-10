@@ -8,6 +8,9 @@ import math
 from core.mt5_compat import mt5
 from core.smc_advanced import analyze_smc_advanced
 
+SMC_ENGINE_REVISION = "v2-unaligned-2026-12-04"
+print(f"[SMC_ENGINE] revision={SMC_ENGINE_REVISION} setup_gate=UNALIGNED_ALLOWED")
+
 
 ENTRY_GRADE_SCORE = {
     "A+": 96,
@@ -317,8 +320,12 @@ def check_smc_entry_sequence(
         details["setup_type"] = "CONTINUATION"
     elif zone_type and details["sweep"]:
         details["setup_type"] = "REVERSAL"
-    else:
-        zone_type, zone = None, None
+    elif zone_type:
+        # V2 [2026-12-04]: a retested zone with neither HTF alignment nor a
+        # sweep is admitted as UNALIGNED instead of being discarded.
+        # Last-chance replay (unmanaged, spread only): 784 trades, +$1,115.95,
+        # PF 1.21 against the strict gate's 503 / +$128.47 / PF 1.04.
+        details["setup_type"] = "UNALIGNED"
 
     details["zone_type"] = zone_type
     details["zone"] = zone
@@ -359,7 +366,8 @@ def check_smc_entry_sequence(
     ])
 
     confirmed, grade, grade_score = _grade_smc(details)
-    confirmed = bool(confirmed and details["setup_type"])
+    # V2 [2026-12-04]: setup_type is no longer a confirmation condition.
+    confirmed = bool(confirmed)
     if confirmed and details["advanced_score"] >= 5 and grade in ("B", "B+"):
         grade = "A" if grade == "B+" else "B+"
         grade_score = min(96, grade_score + 8)

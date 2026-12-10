@@ -76,8 +76,13 @@ def _csv_row_to_trade_record(row: dict) -> TradeRecord:
         quality = 0.0
 
     date_str = str(row.get("date") or "")
+    date_source = str(row.get("date_source") or "").strip().upper()
+    has_reliable_date = bool(date_str.strip()) and date_source not in {
+        "MISSING",
+        "UNRESOLVED",
+    }
     session = str(row.get("session") or "UNKNOWN").upper()
-    if not session or session in ("UNKNOWN", ""):
+    if (not session or session in ("UNKNOWN", "")) and has_reliable_date:
         try:
             dt = datetime.fromisoformat(date_str)
             session = _session_from_hour(dt.hour)
@@ -104,17 +109,33 @@ def _csv_row_to_trade_record(row: dict) -> TradeRecord:
     except (ValueError, TypeError):
         ticket = 0
 
+    open_time = str(row.get("open_time_utc") or "").strip()
+    close_time = str(row.get("close_time_utc") or "").strip()
+    duration_sec = 0.0
+    if open_time and close_time:
+        try:
+            duration_sec = max(
+                0.0,
+                (
+                    datetime.fromisoformat(close_time)
+                    - datetime.fromisoformat(open_time)
+                ).total_seconds(),
+            )
+        except ValueError:
+            duration_sec = 0.0
+
     return TradeRecord(
         ticket=ticket,
         strategy=str(row.get("strategy") or "UNKNOWN").upper(),
         direction=str(row.get("signal") or "UNKNOWN").upper(),
         session=session,
         regime=str(row.get("market_regime") or "UNKNOWN").upper(),
-        open_time=date_str,
-        close_time=date_str,
+        open_time=open_time,
+        close_time=close_time,
         lot=lot,
         profit=profit,
         rr_achieved=rr,
+        duration_sec=duration_sec,
         quality_score=quality,
         entry_reason=str(row.get("entry_reason") or ""),
         entry_conditions=entry_conditions,

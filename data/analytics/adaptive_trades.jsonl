@@ -44,3 +44,14 @@
 {"ts": 1795623960, "strategy": "MANUAL", "session": "ASIA", "regime": "UNKNOWN", "signal": "SELL", "composite": 0.0, "size_mode": "SYNC", "pnl": -101.95, "win": false}
 {"ts": 1795624504, "strategy": "DAILY", "session": "NEWYORK", "regime": "UNKNOWN", "signal": "BUY", "composite": 0.0, "size_mode": "SYNC", "pnl": 99.42, "win": true}
 {"ts": 1795656938, "strategy": "DAILY", "session": "OFF_HOURS", "regime": "UNKNOWN", "signal": "BUY", "composite": 0.0, "size_mode": "SYNC", "pnl": -77.48, "win": false}
+{"ts": 1795995492, "strategy": "MANUAL", "session": "ASIA", "regime": "UNKNOWN", "signal": "BUY", "composite": 0.0, "size_mode": "SYNC", "pnl": 31.0, "win": true}
+{"ts": 1795995492, "strategy": "MANUAL", "session": "ASIA", "regime": "UNKNOWN", "signal": "SELL", "composite": 0.0, "size_mode": "SYNC", "pnl": 54.8, "win": true}
+{"ts": 1795995493, "strategy": "MANUAL", "session": "ASIA", "regime": "UNKNOWN", "signal": "BUY", "composite": 0.0, "size_mode": "SYNC", "pnl": -10.05, "win": false}
+{"ts": 1795995493, "strategy": "MANUAL", "session": "ASIA", "regime": "UNKNOWN", "signal": "BUY", "composite": 0.0, "size_mode": "SYNC", "pnl": -233.1, "win": false}
+{"ts": 1795995493, "strategy": "MANUAL", "session": "ASIA", "regime": "UNKNOWN", "signal": "BUY", "composite": 0.0, "size_mode": "SYNC", "pnl": -11.86, "win": false}
+{"ts": 1795995493, "strategy": "MANUAL", "session": "LONDON", "regime": "UNKNOWN", "signal": "BUY", "composite": 0.0, "size_mode": "SYNC", "pnl": -43.99, "win": false}
+{"ts": 1795995493, "strategy": "MANUAL", "session": "LONDON", "regime": "UNKNOWN", "signal": "SELL", "composite": 0.0, "size_mode": "SYNC", "pnl": 421.7, "win": true}
+{"ts": 1795995494, "strategy": "MANUAL", "session": "NEWYORK", "regime": "UNKNOWN", "signal": "BUY", "composite": 0.0, "size_mode": "SYNC", "pnl": 11.62, "win": true}
+{"ts": 1795995494, "strategy": "MANUAL", "session": "OFF_HOURS", "regime": "UNKNOWN", "signal": "BUY", "composite": 0.0, "size_mode": "SYNC", "pnl": 22.31, "win": true}
+{"ts": 1795995494, "strategy": "MANUAL", "session": "OFF_HOURS", "regime": "UNKNOWN", "signal": "BUY", "composite": 0.0, "size_mode": "SYNC", "pnl": -20.52, "win": false}
+{"ts": 1796158208, "strategy": "IMPULSE_RETEST", "session": "ASIA", "regime": "UNKNOWN", "signal": "BUY", "composite": 0.0, "size_mode": "SYNC", "pnl": -34.9, "win": false}

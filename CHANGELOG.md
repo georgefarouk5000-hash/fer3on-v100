@@ -29,6 +29,11 @@
 * Aggregate position P&L across opening and closing deals, including
   commission, swap, and fees; apply final win/loss outcomes once per position.
 * Preserve the existing $100 daily-loss guard, MT5 validation, and SL/risk caps.
+* Record the server tick observed after MT5 confirms an order, its raw server
+  timestamp, and the measured UTC offset; this is an audit reference, not the
+  broker's exact fill time. If the offset cannot be measured, use only the
+  explicitly unverified server-zone fallback, leaving DST-uncertain dates
+  unresolved.
 
 ## [3.5.0] — PHASE-1 PROFESSIONAL STABILIZATION
 

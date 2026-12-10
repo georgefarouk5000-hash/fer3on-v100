@@ -48,6 +48,7 @@ from core.test_mode_manager import register_trade as register_test_mode_trade
 from core.trade_logger import log_trade as persist_trade_log
 from core.trade_identity import resolve_trade_identity, strategy_from_magic
 from core.mt5_order_utils import get_filling_fallback_sequence
+from core.mt5_time import mt5_tick_time_fields
 from core.structured_logging import StructuredLogger
 
 
@@ -66,6 +67,27 @@ def _log_executor_exception(event: str, exc: Exception, **extra) -> None:
         )
     except Exception:
         return
+
+
+def _capture_post_confirmation_tick_time(symbol: str, strategy: str) -> dict:
+    """Capture audit timestamps after confirmation without affecting the order."""
+    try:
+        tick = mt5.symbol_info_tick(symbol) if MT5_AVAILABLE and mt5 else None
+        return mt5_tick_time_fields(
+            tick,
+            utc_now=datetime.now(timezone.utc),
+        )
+    except Exception as exc:
+        _log_executor_exception(
+            "POST_CONFIRMATION_TICK_TIME_CAPTURE_FAILED",
+            exc,
+            strategy=strategy,
+            symbol=symbol,
+        )
+        return mt5_tick_time_fields(
+            None,
+            utc_now=datetime.now(timezone.utc),
+        )
 
 
 # =========================================
@@ -1591,6 +1613,13 @@ def execute_trade(
     if filled_lot <= 0:
         print("❌ EXECUTION RESULT INVALID | successful order has no positive filled volume")
         return {"retcode": -9, "comment": "INVALID_FILLED_VOLUME"}
+    fill_event_time = datetime.now(timezone.utc)
+    # This tick is sampled only after MT5 confirms the order; it is an audit
+    # reference, not the broker's exact fill timestamp.
+    tick_time_fields = _capture_post_confirmation_tick_time(
+        str(request.get("symbol") or ""),
+        _strat_key,
+    )
     requested_lot = float(request.get("volume", lot) or lot)
     if filled_lot != requested_lot:
         print(
@@ -1624,7 +1653,7 @@ def execute_trade(
             requested_price=_eq_requested_price,
             filled_price=getattr(result, 'price', None),
             requested_time=_eq_requested_time,
-            filled_time=datetime.now(timezone.utc),
+            filled_time=fill_event_time,
             rejected=False,
             symbol=_eq_symbol,
             strategy=strategy,
@@ -1641,6 +1670,15 @@ def execute_trade(
             profit=0,
             result='OPEN',
             strategy=_strategy_id,
+            open_time_utc=tick_time_fields["utc_time"],
+            open_time_server=tick_time_fields["server_time"],
+            open_time_server_epoch=tick_time_fields["server_epoch"],
+            open_time_server_epoch_ms=tick_time_fields["server_epoch_ms"],
+            date_source=tick_time_fields["date_source"],
+            time_offset_seconds=tick_time_fields["time_offset_seconds"],
+            server_timezone_assumption=(
+                tick_time_fields["server_timezone_assumption"]
+            ),
             sl_dist=sl_dist,
             tp_dist=tp_dist,
             rr_ratio=rr_ratio,
@@ -1712,9 +1750,19 @@ def execute_trade(
             signal=signal,
             result='OPEN',
             profit=0,
+            date=tick_time_fields["utc_time"],
+            open_time_utc=tick_time_fields["utc_time"],
+            open_time_server=tick_time_fields["server_time"],
+            open_time_server_epoch=tick_time_fields["server_epoch"],
+            open_time_server_epoch_ms=tick_time_fields["server_epoch_ms"],
+            date_source=tick_time_fields["date_source"],
+            time_offset_seconds=tick_time_fields["time_offset_seconds"],
+            server_timezone_assumption=(
+                tick_time_fields["server_timezone_assumption"]
+            ),
             atr=atr,
             market_regime=market_regime,
-            hour=datetime.now(timezone.utc).hour,
+            hour=fill_event_time.hour,
             spread=0,
             session=session,
             quality_score=quality_score,

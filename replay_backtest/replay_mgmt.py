@@ -171,6 +171,8 @@ _orig_open = replay.open_position
 
 def open_position(strategy, signal, entry, sl, tp, decision_time, order_type):
     pos = _orig_open(strategy, signal, entry, sl, tp, decision_time, order_type)
+    if pos is None:
+        return None
     # exactly what core/trade_executor.py does after a fill: build + register
     # the TP ladder (IMPULSE_RETEST has no profile -> disabled, as live).
     sl_dist = abs(entry - sl)
@@ -267,14 +269,14 @@ def run(start_epoch=None, end_epoch=None, logfile=os.path.join(replay.OUT_DIR, "
                     if mb["low"] <= po["price"]:
                         fill = min(po["price"], mb["open"])
                         pendings.remove(po)
-                        OPEN.append(open_position("SMC", "BUY", fill, po["sl"], po["tp"], mb["time"], "LIMIT"))
+                        replay._append_open(open_position("SMC", "BUY", fill, po["sl"], po["tp"], mb["time"], "LIMIT"))
                 else:
                     if mb["low"] <= po["tp"]:
                         pendings.remove(po); continue
                     if mb["high"] >= po["price"]:
                         fill = max(po["price"], mb["open"])
                         pendings.remove(po)
-                        OPEN.append(open_position("SMC", "SELL", fill, po["sl"], po["tp"], mb["time"], "LIMIT"))
+                        replay._append_open(open_position("SMC", "SELL", fill, po["sl"], po["tp"], mb["time"], "LIMIT"))
             FAKE.clock = mb["time"] + 60   # management instant = this M1 close
             run_management(atr_m, log)
         FAKE.clock = clock
@@ -322,6 +324,9 @@ def run(start_epoch=None, end_epoch=None, logfile=os.path.join(replay.OUT_DIR, "
                         req = main._build_order_request(
                             signal, LOT, snap["sl_dist"], snap["tp_dist"],
                             atr=snap["atr"], strategy=strategy, tick=tick,
+                            structural_stop=replay.is_structural_stop(snap.get("adaptive_sltp")),
+                            market_regime=snap.get("market_regime"),
+                            confidence=snap.get("confidence", 1.0),
                             limit_price=(snap.get("entry_price")
                                          if snap.get("entry_order_type") == "LIMIT" else None),
                         )
@@ -334,7 +339,7 @@ def run(start_epoch=None, end_epoch=None, logfile=os.path.join(replay.OUT_DIR, "
                         })
                     else:
                         entry = float(tick.ask if signal == "BUY" else tick.bid)
-                        OPEN.append(open_position(strategy, signal, entry,
+                        replay._append_open(open_position(strategy, signal, entry,
                                                   req["sl"], req["tp"], clock, "MARKET"))
 
         # 4) IMPULSE_RETEST on each new closed M15 bar - unchanged
@@ -355,10 +360,11 @@ def run(start_epoch=None, end_epoch=None, logfile=os.path.join(replay.OUT_DIR, "
                     if cand is None:
                         skip_reasons[("IMPULSE_RETEST", reason)] += 1
                     else:
+                        h1_rates = FAKE.copy_rates_from_pos(SYMBOL, FAKE.TIMEFRAME_H1, 1, 120)
                         stop_plan = latest_confirmed_m15_stop(
-                            m15_rates, signal=cand.signal,
+                            h1_rates, signal=cand.signal,
                             entry_price=cand.entry_price,
-                            atr=float(calculate_atr(m15_rates) or 0.0))
+                            atr=float(calculate_atr(h1_rates) or 0.0))
                         if stop_plan is None:
                             skip_reasons[("IMPULSE_RETEST", "NO_CONFIRMED_M15_STRUCTURAL_STOP")] += 1
                         elif replay_cooldown("IMPULSE_RETEST"):
@@ -379,7 +385,7 @@ def run(start_epoch=None, end_epoch=None, logfile=os.path.join(replay.OUT_DIR, "
                             if not lim["allowed"]:
                                 skip_reasons[("IMPULSE_RETEST", lim["reason"])] += 1
                             else:
-                                OPEN.append(open_position(
+                                replay._append_open(open_position(
                                     "IMPULSE_RETEST", cand.signal, cand.entry_price,
                                     cand.stop_price, cand.target_price, clock, "MARKET"))
     log.close()

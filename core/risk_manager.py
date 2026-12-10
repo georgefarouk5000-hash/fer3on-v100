@@ -671,6 +671,7 @@ def calculate_dynamic_risk(
         BASE_RISK_IMPULSE_RETEST,
         BASE_RISK_TSM,
         BASE_RISK_FER3ON_PLUS4,
+        BASE_RISK_FER3ON_PLUS2,
     )
 
     if cooldown_active():
@@ -694,6 +695,7 @@ def calculate_dynamic_risk(
         'IMPULSE_RETEST': BASE_RISK_IMPULSE_RETEST,
         'TSM': BASE_RISK_TSM,
         'FER3ON_PLUS4': BASE_RISK_FER3ON_PLUS4,
+        'FER3ON_PLUS2': BASE_RISK_FER3ON_PLUS2,
         'RECOVERY': BASE_RISK_SMC * 0.50,
     }.get(strategy, BASE_RISK_SMC)
 

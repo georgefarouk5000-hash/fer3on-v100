@@ -229,6 +229,7 @@ def calculate_adaptive_sl_tp(
     signal: Optional[str] = None,
     structure_context: Optional[Dict[str, Any]] = None,
     structure_analysis: Optional[Dict[str, Any]] = None,
+    target_structure_analysis: Optional[Dict[str, Any]] = None,
     stop_structure_analysis: Optional[Dict[str, Any]] = None,
     structure_atr: Optional[float] = None,
     stop_timeframe: Optional[str] = None,
@@ -352,8 +353,13 @@ def calculate_adaptive_sl_tp(
 
     structure_candidates: Dict[str, float] = {}
     target_context = structure_context or {}
-    if structure_analysis:
-        target_context = {**target_context, **structure_analysis}
+    target_analysis = (
+        target_structure_analysis
+        if target_structure_analysis is not None
+        else structure_analysis
+    )
+    if target_analysis:
+        target_context = {**target_context, **target_analysis}
     stop_context = structure_context or {}
     stop_analysis = (
         stop_structure_analysis

@@ -284,7 +284,11 @@ def register_trade_result(trade_result: str, ticket: Optional[int] = None,
 # =========================================================================
 
 
-def evaluate_loss_pause(snapshot_or_symbol, market_regime: Optional[str] = None) -> dict:
+def evaluate_loss_pause(
+    snapshot_or_symbol,
+    market_regime: Optional[str] = None,
+    now: Optional[datetime] = None,
+) -> dict:
     """
     فحص ما إذا كان التداول مسموحاً الآن.
 
@@ -301,11 +305,19 @@ def evaluate_loss_pause(snapshot_or_symbol, market_regime: Optional[str] = None)
         'regime_active_for_pause': bool,
       }
     """
+    if now is not None and (
+        not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None
+    ):
+        raise ValueError("now must be timezone-aware")
     with _pause_guard_lock:  # HIGH FIX #8: Lock entire evaluation
-        return _evaluate_loss_pause_impl(snapshot_or_symbol, market_regime)
+        return _evaluate_loss_pause_impl(snapshot_or_symbol, market_regime, now)
 
 
-def _evaluate_loss_pause_impl(snapshot_or_symbol, market_regime: Optional[str] = None) -> dict:
+def _evaluate_loss_pause_impl(
+    snapshot_or_symbol,
+    market_regime: Optional[str] = None,
+    now: Optional[datetime] = None,
+) -> dict:
     """Implementation of loss pause evaluation. MUST be called under _pause_guard_lock."""
     if not LOSS_PAUSE_ENABLED:
         return {
@@ -317,6 +329,7 @@ def _evaluate_loss_pause_impl(snapshot_or_symbol, market_regime: Optional[str] =
             'regime_active_for_pause': False,
         }
 
+    current_timestamp = now.timestamp() if now is not None else time.time()
     state = _load_state()
     consecutive = int(state.get('consecutive_losses', 0) or 0)
     pause_active = bool(state.get('pause_active', False))
@@ -338,7 +351,7 @@ def _evaluate_loss_pause_impl(snapshot_or_symbol, market_regime: Optional[str] =
     # (3) وصلنا أو تجاوزنا trigger → فعّل الإيقاف إذا لم يكن مفعّلاً
     if not pause_active:
         state['pause_active'] = True
-        state['pause_start_timestamp'] = float(time.time())
+        state['pause_start_timestamp'] = float(current_timestamp)
         state['last_signal_signature'] = ''
         state['pause_signal_baseline_captured'] = False
         _save_state(state)
@@ -356,7 +369,7 @@ def _evaluate_loss_pause_impl(snapshot_or_symbol, market_regime: Optional[str] =
         0,
         int(
             LOSS_PAUSE_COOLDOWN_SEC
-            - (time.time() - float(state.get('pause_start_timestamp', 0) or 0))
+            - (current_timestamp - float(state.get('pause_start_timestamp', 0) or 0))
         ),
     ) if LOSS_PAUSE_COOLDOWN_SEC > 0 else 0
 

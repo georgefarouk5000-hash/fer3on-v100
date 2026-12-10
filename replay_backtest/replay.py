@@ -29,6 +29,37 @@ BALANCE = 1000.0
 SYMBOL = "XAUUSD"
 HALF = SPREAD / 2.0
 
+# --- harness-only risk-ceiling gate -------------------------------------
+# Mirrors the live refusal TRADE_RISK_LIMIT_BELOW_MIN_LOT raised inside
+# core/risk_manager.py sizing: the smallest tradable volume (LOT) risks
+# stop_distance * LOT * 100 dollars, and the trade is refused when that
+# exceeds MAX_TRADE_RISK_PERCENT of the balance. Override the ceiling per
+# run with FER3ON_MAX_TRADE_RISK_PCT (otherwise core/settings.py's 10.0).
+import core.risk_limits as _rl  # noqa: E402
+_pct_env = os.environ.get("FER3ON_MAX_TRADE_RISK_PCT")
+if _pct_env not in (None, ""):
+    _rl.MAX_TRADE_RISK_PERCENT = float(_pct_env)
+RISK_GATE_STATS = {"blocked": 0, "blocked_usd": 0.0, "max_risk_usd": 0.0, "blocked_stops": [], "blocked_by_strategy": {}}
+
+def _risk_gate(strategy, entry, sl):
+    stop = abs(float(entry) - float(sl))
+    risk = stop * LOT * 100.0
+    limit = BALANCE * float(_rl.MAX_TRADE_RISK_PERCENT) / 100.0
+    RISK_GATE_STATS["max_risk_usd"] = max(RISK_GATE_STATS["max_risk_usd"], risk)
+    if risk > limit + 1e-9:
+        RISK_GATE_STATS["blocked"] += 1
+        RISK_GATE_STATS["blocked_usd"] += risk
+        RISK_GATE_STATS["blocked_stops"].append(round(stop, 2))
+        bs = RISK_GATE_STATS["blocked_by_strategy"]
+        bs[strategy] = bs.get(strategy, 0) + 1
+        skip_reasons[(strategy, "TRADE_RISK_LIMIT_BELOW_MIN_LOT")] += 1
+        return False
+    return True
+
+def _append_open(pos):
+    if pos is not None:
+        OPEN.append(pos)
+
 # ---------------------------------------------------------------- feed
 def build_feed():
     with open(M1_PKL, "rb") as f:
@@ -185,6 +216,7 @@ main.get_loss_limits_status = replay_loss_limits
 from core.phase2_unified_authority import get_unified_authority
 from core.fer3on_decision_authority import decision_to_runtime_format
 AUTHORITY = get_unified_authority()
+from core.sl_tp_finalizer import is_structural_stop  # noqa: E402
 
 # ---------------------------------------------------------------- simulator
 MAGIC = {"SMC": main.SMC_MAGIC, "DAILY": main.DAILY_MAGIC,
@@ -195,6 +227,8 @@ skip_reasons = Counter()
 _ticket = [100000]
 
 def open_position(strategy, signal, entry, sl, tp, decision_time, order_type):
+    if not _risk_gate(strategy, entry, sl):
+        return None
     _ticket[0] += 1
     pos = {
         "ticket": _ticket[0], "strategy": strategy, "signal": signal,
@@ -289,14 +323,14 @@ def run(start_epoch=None, end_epoch=None, logfile=os.path.join(OUT_DIR, "replay_
                     if mb["low"] <= po["price"]:
                         fill = min(po["price"], mb["open"])
                         pendings.remove(po)
-                        OPEN.append(open_position("SMC", "BUY", fill, po["sl"], po["tp"], mb["time"], "LIMIT"))
+                        _append_open(open_position("SMC", "BUY", fill, po["sl"], po["tp"], mb["time"], "LIMIT"))
                 else:
                     if mb["low"] <= po["tp"]:
                         pendings.remove(po); continue
                     if mb["high"] >= po["price"]:
                         fill = max(po["price"], mb["open"])
                         pendings.remove(po)
-                        OPEN.append(open_position("SMC", "SELL", fill, po["sl"], po["tp"], mb["time"], "LIMIT"))
+                        _append_open(open_position("SMC", "SELL", fill, po["sl"], po["tp"], mb["time"], "LIMIT"))
 
         # 2) DAILY trailing on each new closed D1
         fi = FAKE._forming_idx("D1")
@@ -341,6 +375,9 @@ def run(start_epoch=None, end_epoch=None, logfile=os.path.join(OUT_DIR, "replay_
                         req = main._build_order_request(
                             signal, LOT, snap["sl_dist"], snap["tp_dist"],
                             atr=snap["atr"], strategy=strategy, tick=tick,
+                            structural_stop=is_structural_stop(snap.get("adaptive_sltp")),
+                            market_regime=snap.get("market_regime"),
+                            confidence=snap.get("confidence", 1.0),
                             limit_price=(snap.get("entry_price")
                                          if snap.get("entry_order_type") == "LIMIT" else None),
                         )
@@ -353,7 +390,7 @@ def run(start_epoch=None, end_epoch=None, logfile=os.path.join(OUT_DIR, "replay_
                         })
                     else:
                         entry = float(tick.ask if signal == "BUY" else tick.bid)
-                        OPEN.append(open_position(strategy, signal, entry,
+                        _append_open(open_position(strategy, signal, entry,
                                                   req["sl"], req["tp"], clock, "MARKET"))
 
         # 4) IMPULSE_RETEST on each new closed M15 bar (real decision functions)
@@ -375,12 +412,13 @@ def run(start_epoch=None, end_epoch=None, logfile=os.path.join(OUT_DIR, "replay_
                     if cand is None:
                         skip_reasons[("IMPULSE_RETEST", reason)] += 1
                     else:
+                        h1_rates = FAKE.copy_rates_from_pos(SYMBOL, FAKE.TIMEFRAME_H1, 1, 120)
                         stop_plan = latest_confirmed_m15_stop(
-                            m15_rates, signal=cand.signal,
+                            h1_rates, signal=cand.signal,
                             entry_price=cand.entry_price,
-                            atr=float(calculate_atr(m15_rates) or 0.0))
+                            atr=float(calculate_atr(h1_rates) or 0.0))
                         if stop_plan is None:
-                            skip_reasons[("IMPULSE_RETEST", "NO_CONFIRMED_M15_STRUCTURAL_STOP")] += 1
+                            skip_reasons[("IMPULSE_RETEST", "NO_CONFIRMED_H1_STRUCTURAL_STOP")] += 1
                         elif replay_cooldown("IMPULSE_RETEST"):
                             skip_reasons[("IMPULSE_RETEST", "STRATEGY_COOLDOWN")] += 1
                         else:
@@ -399,7 +437,7 @@ def run(start_epoch=None, end_epoch=None, logfile=os.path.join(OUT_DIR, "replay_
                             if not lim["allowed"]:
                                 skip_reasons[("IMPULSE_RETEST", lim["reason"])] += 1
                             else:
-                                OPEN.append(open_position(
+                                _append_open(open_position(
                                     "IMPULSE_RETEST", cand.signal, cand.entry_price,
                                     cand.stop_price, cand.target_price, clock, "MARKET"))
     log.close()
