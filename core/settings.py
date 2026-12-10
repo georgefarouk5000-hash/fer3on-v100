@@ -114,9 +114,9 @@ RISK_PER_TRADE_PERCENT = 1.0      # Order eligibility is controlled separately f
 # Floor for the nominal sizing input; actual stop risk is capped separately
 # against MAX_TRADE_RISK_PERCENT using the broker's tick value and tick size.
 MIN_EFFECTIVE_RISK_PERCENT = 0.75
-MAX_TRADE_RISK_PERCENT = 10.0
+MAX_TRADE_RISK_PERCENT = 36.5
 MAX_DAILY_LOSS_PERCENT = 25.0
-MAX_TOTAL_OPEN_RISK_PERCENT = 25.0
+MAX_TOTAL_OPEN_RISK_PERCENT = 100.0
 # Compatibility value for consumers that cannot receive the live account
 # balance. Enforcement paths use core.risk_limits.daily_loss_limit_usd().
 MAX_DAILY_LOSS_USD = BASE_ACCOUNT_BALANCE * MAX_DAILY_LOSS_PERCENT / 100.0

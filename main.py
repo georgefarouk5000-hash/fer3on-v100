@@ -841,6 +841,23 @@ def _build_order_request(
             'valid': False,
             'reason': final.get('stop_reason') or 'INVALID_SL_TP_CONSTRAINTS',
         }
+    # [SL-CAP-GUARD-1] A structural stop must never be clipped by a dollar cap,
+    # and a conventional stop must never be clipped silently. finalize_sl_tp
+    # returns sl_cap=None only when the structural path preserved the distance.
+    if structural_stop and final.get('sl_cap') is not None:
+        return {
+            'valid': False,
+            'reason': 'STRUCTURAL_STOP_WAS_CAPPED',
+            'sl_dist_requested': original_sl,
+            'sl_dist_final': final.get('sl_dist'),
+            'sl_cap': final.get('sl_cap'),
+        }
+    if final.get('sl_cap') is not None and float(final['sl_dist']) < float(original_sl) - 1e-9:
+        print(
+            f'⚠️ SL_CAP_APPLIED | strategy={strategy} '
+            f'requested={float(original_sl):.2f} -> capped={float(final["sl_dist"]):.2f} '
+            f'cap={final.get("sl_cap")} structural=False'
+        )
     sl_dist = final['sl_dist']
     tp_dist = final['tp_dist']
 
@@ -1092,17 +1109,22 @@ def _build_live_snapshot(symbol: str, strategy: str = 'SMC') -> dict:
     stop_timeframe = 'M5'
     structure_rates = rates
     strategy_atr = atr
+    target_structure_analysis = None
     if strategy == 'SMC':
-        stop_timeframe = 'M15'
+        stop_timeframe = 'H1'
         stop_structure_analysis = analyze_swing_structure(
-            m15_rates,
+            h1_rates,
             current_price=current_price,
         )
-        stop_structure_atr = float(calculate_atr(m15_rates) or 0.0)
+        stop_structure_atr = float(calculate_atr(h1_rates) or 0.0)
+        target_structure_analysis = analyze_swing_structure(
+            h1_rates,
+            current_price=current_price,
+        )
         if stop_structure_atr <= 0:
             return {
                 'ready': False,
-                'reason': 'SMC_M15_STOP_ATR_UNAVAILABLE',
+                'reason': 'SMC_H1_STOP_ATR_UNAVAILABLE',
                 'strategy': strategy,
                 'tick': tick,
                 'rates': rates,
@@ -1389,6 +1411,7 @@ def _build_live_snapshot(symbol: str, strategy: str = 'SMC') -> dict:
         signal=signal,
         structure_analysis=structure_analysis,
         stop_structure_analysis=stop_structure_analysis,
+        target_structure_analysis=target_structure_analysis,
         structure_atr=stop_structure_atr,
         stop_timeframe=stop_timeframe,
         require_structural_stop=True,
@@ -1771,16 +1794,22 @@ def _run_impulse_retest(symbol: str) -> None:
     if candidate is not None:
         from core.structural_stop import latest_confirmed_m15_stop
 
-        stop_plan = latest_confirmed_m15_stop(
-            m15_rates,
-            signal=candidate.signal,
-            entry_price=candidate.entry_price,
-            atr=float(calculate_atr(m15_rates) or 0.0),
-        )
-        if stop_plan is None:
+        # H1 decision: the entry stays M15, the stop anchor moves to H1 pivots.
+        h1_rates = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_H1, 1, 120)
+        if h1_rates is None or len(h1_rates) < 18:
             candidate = None
-            evaluation_reason = "NO_CONFIRMED_M15_STRUCTURAL_STOP"
+            evaluation_reason = "CLOSED_H1_RATES_UNAVAILABLE"
         else:
+            stop_plan = latest_confirmed_m15_stop(
+                h1_rates,
+                signal=candidate.signal,
+                entry_price=candidate.entry_price,
+                atr=float(calculate_atr(h1_rates) or 0.0),
+            )
+        if candidate is not None and stop_plan is None:
+            candidate = None
+            evaluation_reason = "NO_CONFIRMED_H1_STRUCTURAL_STOP"
+        elif candidate is not None:
             risk_distance = abs(candidate.entry_price - stop_plan.stop_price)
             target_price = (
                 candidate.entry_price + candidate.reward_risk * risk_distance
@@ -2088,7 +2117,7 @@ def _run_impulse_retest(symbol: str) -> None:
                 "price": candidate.stop_anchor_price,
             },
             "stop_selection_reason": stop_plan.selection_reason,
-            "stop_timeframe": "M15",
+            "stop_timeframe": "H1",
             "structure_buffer": stop_plan.buffer,
         },
         entry_reason=candidate.entry_reason,
