@@ -111,6 +111,12 @@ def _resolve_trail_distance(
 def update_position_trailing(symbol, atr, mtf_modes=None):
     """Manage open positions with break-even and adaptive ATR trailing.
 
+    Returns one decision record per open position it looked at, so the caller
+    can print a single per-cycle management line. A record is written whether
+    the stop moved or not: ``action`` is "NONE" or the stage that moved it, and
+    ``reason`` says why nothing moved. The trailing rules themselves are
+    unchanged.
+
     Parameters
     ----------
     mtf_modes : dict اختياري {ticket: "ALIGNED"|"NEUTRAL"|"CONFLICT"}.
@@ -118,12 +124,14 @@ def update_position_trailing(symbol, atr, mtf_modes=None):
                 — مساحة تنفّس كاملة بدون تضييق إضافي) كقيمة افتراضية آمنة.
 
     """
+    decisions   = []
+
     positions   = mt5.positions_get(symbol=symbol)
     symbol_info = mt5.symbol_info(symbol)
     tick        = mt5.symbol_info_tick(symbol)
 
     if not positions or not symbol_info or not tick:
-        return
+        return decisions
 
     mtf_modes = mtf_modes or {}
     min_stop   = symbol_info.trade_stops_level * symbol_info.point
@@ -131,7 +139,24 @@ def update_position_trailing(symbol, atr, mtf_modes=None):
 
     for pos in positions:
 
+        if pos.type == mt5.POSITION_TYPE_BUY:
+            pos_direction = "BUY"
+        elif pos.type == mt5.POSITION_TYPE_SELL:
+            pos_direction = "SELL"
+        else:
+            pos_direction = "OTHER"
+
         if pos.magic not in _ALL_MANAGED_MAGICS:
+            decisions.append({
+                "ticket":    pos.ticket,
+                "strategy":  strategy_from_magic(pos.magic, default="UNKNOWN"),
+                "side":      pos_direction,
+                "sl_before": float(pos.sl or 0.0),
+                "sl_after":  float(pos.sl or 0.0),
+                "action":    "NONE",
+                "reason":    "NOT_BOT_MANAGED",
+                "detail":    f"magic={pos.magic}",
+            })
             continue
 
         ticket     = pos.ticket
@@ -142,7 +167,6 @@ def update_position_trailing(symbol, atr, mtf_modes=None):
 
         # V3.6: مضاعف ATR ديناميكي حسب الاستراتيجية + حالة محاذاة هذه الصفقة
         pos_mtf_mode = mtf_modes.get(ticket, "ALIGNED")
-        pos_direction = "BUY" if pos.type == mt5.POSITION_TYPE_BUY else "SELL"
         _live_price = tick.bid if pos_direction == "BUY" else tick.ask
         trail_dist = _resolve_trail_distance(
             strat, atr, pos_mtf_mode,
@@ -151,6 +175,8 @@ def update_position_trailing(symbol, atr, mtf_modes=None):
 
         new_sl     = None
         stage_msg  = ""
+        reason     = "NO_ACTION"
+        detail     = ""
 
         # ==========================================
         # BUY POSITION
@@ -174,6 +200,20 @@ def update_position_trailing(symbol, atr, mtf_modes=None):
                     if be_sl > current_sl:
                         new_sl    = be_sl
                         stage_msg = "STAGE1_BE"
+                        reason    = "STAGE1_BE"
+                        detail    = (
+                            f"profit={profit:.2f} 1R={sl_dist:.2f} "
+                            f"be={be_sl}"
+                        )
+                    else:
+                        reason = "STAGE1_BE_NOT_BETTER"
+                        detail = f"be={be_sl} current_sl={current_sl}"
+                else:
+                    reason = "STAGE1_WAITING_FOR_1R"
+                    detail = (
+                        f"profit={profit:.2f} "
+                        f"need={sl_dist * BREAK_EVEN_R1:.2f}"
+                    )
 
             elif current_sl >= entry or current_sl == 0:
                 # --- Stage 2: ATR trailing ---
@@ -181,7 +221,8 @@ def update_position_trailing(symbol, atr, mtf_modes=None):
                 # هنا يعني أصلاً أن break-even (Stage 1) تحقق، هذا يُعتبر
                 # بديلاً عمليًا لشرط "بعد TP1" المطلوب لـ SMC تحديدًا.
                 if strat == "SMC" and TRAILING_SMC_REQUIRES_TP1 and current_sl < entry:
-                    pass  # لم يتحقق الشرط بعد — لا تريلينج قبل BE لـ SMC
+                    reason = "SMC_WAITING_FOR_TP1"
+                    detail = f"current_sl={current_sl} entry={entry}"
                 else:
                     trail_sl = round(price - trail_dist, digits)
 
@@ -189,6 +230,17 @@ def update_position_trailing(symbol, atr, mtf_modes=None):
                             and (price - trail_sl) >= min_stop):
                         new_sl    = trail_sl
                         stage_msg = "STAGE2_TRAIL"
+                        reason    = "STAGE2_TRAIL"
+                        detail    = (
+                            f"trail_sl={trail_sl} current_sl={current_sl} "
+                            f"trail_dist={trail_dist:.2f} atr={atr:.2f}"
+                        )
+                    else:
+                        reason = "STAGE2_NO_IMPROVEMENT"
+                        detail = (
+                            f"trail_sl={trail_sl} current_sl={current_sl} "
+                            f"trail_dist={trail_dist:.2f} atr={atr:.2f}"
+                        )
 
         # ==========================================
         # SELL POSITION
@@ -208,11 +260,26 @@ def update_position_trailing(symbol, atr, mtf_modes=None):
                     if current_sl == 0 or be_sl < current_sl:
                         new_sl    = be_sl
                         stage_msg = "STAGE1_BE"
+                        reason    = "STAGE1_BE"
+                        detail    = (
+                            f"profit={profit:.2f} 1R={sl_dist:.2f} "
+                            f"be={be_sl}"
+                        )
+                    else:
+                        reason = "STAGE1_BE_NOT_BETTER"
+                        detail = f"be={be_sl} current_sl={current_sl}"
+                else:
+                    reason = "STAGE1_WAITING_FOR_1R"
+                    detail = (
+                        f"profit={profit:.2f} "
+                        f"need={sl_dist * BREAK_EVEN_R1:.2f}"
+                    )
 
             elif current_sl <= entry or current_sl == 0:
                 # --- Stage 2 ---
                 if strat == "SMC" and TRAILING_SMC_REQUIRES_TP1 and current_sl > entry:
-                    pass
+                    reason = "SMC_WAITING_FOR_TP1"
+                    detail = f"current_sl={current_sl} entry={entry}"
                 else:
                     trail_sl = round(price + trail_dist, digits)
 
@@ -220,16 +287,47 @@ def update_position_trailing(symbol, atr, mtf_modes=None):
                             and (trail_sl - price) >= min_stop:
                         new_sl    = trail_sl
                         stage_msg = "STAGE2_TRAIL"
+                        reason    = "STAGE2_TRAIL"
+                        detail    = (
+                            f"trail_sl={trail_sl} current_sl={current_sl} "
+                            f"trail_dist={trail_dist:.2f} atr={atr:.2f}"
+                        )
+                    else:
+                        reason = "STAGE2_NO_IMPROVEMENT"
+                        detail = (
+                            f"trail_sl={trail_sl} current_sl={current_sl} "
+                            f"trail_dist={trail_dist:.2f} atr={atr:.2f}"
+                        )
 
         # ==========================================
         # MODIFY
         # ==========================================
         if new_sl is None:
+            decisions.append({
+                "ticket":    ticket,
+                "strategy":  strat,
+                "side":      pos_direction,
+                "sl_before": float(current_sl or 0.0),
+                "sl_after":  float(current_sl or 0.0),
+                "action":    "NONE",
+                "reason":    reason,
+                "detail":    detail,
+            })
             continue
 
-        allowed, reason = trading_execution_status()
+        allowed, blocked_reason = trading_execution_status()
         if not allowed:
-            print(f"🛑 TRAILING_ORDER_BLOCKED | {reason}")
+            print(f"🛑 TRAILING_ORDER_BLOCKED | {blocked_reason}")
+            decisions.append({
+                "ticket":    ticket,
+                "strategy":  strat,
+                "side":      pos_direction,
+                "sl_before": float(current_sl or 0.0),
+                "sl_after":  float(current_sl or 0.0),
+                "action":    "NONE",
+                "reason":    "ORDER_BLOCKED",
+                "detail":    blocked_reason,
+            })
             continue
 
         result = mt5.order_send({
@@ -246,3 +344,18 @@ def update_position_trailing(symbol, atr, mtf_modes=None):
             f" SL→{new_sl}"
             f" | ATR:{atr:.2f} trail:{trail_dist:.2f} mtf:{pos_mtf_mode}"
         )
+        decisions.append({
+            "ticket":    ticket,
+            "strategy":  strat,
+            "side":      pos_direction,
+            "sl_before": float(current_sl or 0.0),
+            "sl_after":  float(new_sl) if ok else float(current_sl or 0.0),
+            "action":    stage_msg if ok else "NONE",
+            "reason":    stage_msg if ok else "ORDER_REJECTED",
+            "detail":    (
+                f"{detail} retcode={getattr(result, 'retcode', None)}"
+                if not ok else detail
+            ),
+        })
+
+    return decisions
