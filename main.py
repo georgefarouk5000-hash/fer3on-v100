@@ -791,6 +791,24 @@ def _get_broker_min_stop() -> float:
     return 0
 
 
+def _pending_order_expiration(tick) -> int:
+    """Pending-order expiration, expressed on the MT5 server clock.
+
+    MT5 reads MqlTradeRequest.expiration as a server-time datetime - that is
+    exactly why this project infers the server offset from the live tick at all
+    (core/mt5_time.py:infer_mt5_utc_offset_seconds, main.py:_refresh_mt5_utc_offset).
+    A UTC epoch from time.time() is therefore hours in the past whenever the
+    server is not on UTC, and the server answers with retcode 10022
+    "Invalid expiration". The tick already carries the server's own clock, so
+    use it directly, and land on a whole minute.
+    """
+    server_now = int(getattr(tick, 'time', 0) or 0)
+    if server_now <= 0:
+        server_now = int(time.time()) + int(_mt5_utc_offset_seconds or 0)
+    expiry = server_now + int(SMC_LIMIT_ORDER_EXPIRY_SECONDS)
+    return int((expiry + 59) // 60 * 60)
+
+
 def _build_order_request(
     signal: str,
     lot: float,
@@ -962,7 +980,7 @@ def _build_order_request(
         ),
         'type_filling': filling,
         **(
-            {'expiration': int(time.time()) + SMC_LIMIT_ORDER_EXPIRY_SECONDS}
+            {'expiration': _pending_order_expiration(tick)}
             if is_pending else {}
         ),
     }
@@ -3907,6 +3925,24 @@ def _run_fer3on_plus4(symbol: str) -> None:
     )
 
 
+def _log_position_management(cycle: int, decisions: list) -> None:
+    """One line per cycle describing what position management did, or why not.
+
+    Prints nothing when no position is open (decisions is empty).
+    """
+    if not decisions:
+        return
+    parts = []
+    for item in decisions:
+        detail = f" ({item['detail']})" if item.get('detail') else ""
+        parts.append(
+            f"#{item['ticket']} {item['strategy']} {item['side']} "
+            f"SL {item['sl_before']:.2f}->{item['sl_after']:.2f} "
+            f"{item['action']}:{item['reason']}{detail}"
+        )
+    print(f"[POSITION_MGMT] cycle={cycle} open={len(decisions)} | " + " | ".join(parts))
+
+
 def main():
     print('=' * 60)
     print('   FER3ON-AI-V3-PLUS-PLUS-PLUS')
@@ -4191,6 +4227,31 @@ def main():
             snapshot = _select_strategy_snapshot(SYMBOL, snapshot)
             if snapshot is not primary_snapshot:
                 print('[STRATEGY_ROUTER] DAILY selected as directional fallback')
+
+            # Open-position management runs BEFORE the entry readiness gate.
+            # It used to sit further down, after the gate, so any cycle where no
+            # entry strategy was ready hit "V3+++ skipped" and `continue`d past
+            # it: an open position then received no break-even / trailing at all
+            # until a fresh entry signal appeared. Management does not depend on
+            # this cycle's entry decision, so it moves in front of the gate.
+            # Entry evaluation itself still stays behind the gate.
+            if not weekly_market_close_blocked:
+                _position_management = manage_open_positions(
+                    SYMBOL,
+                    snapshot.get('management_atr', snapshot.get('atr', 0.0)),
+                )
+                _log_position_management(
+                    counter,
+                    _position_management.get('decisions') or [],
+                )
+                if not _position_management.get('ok'):
+                    print(
+                        f"⚠️ POSITION_MANAGER_DEGRADED | "
+                        f"errors={_position_management.get('errors', [])}"
+                    )
+                    time.sleep(CHECK_INTERVAL)
+                    continue
+
             if not snapshot.get('ready'):
                 _skip_reason = snapshot.get('reason', 'NO_RUNTIME_SNAPSHOT')
                 print(f'V3+++ skipped: {_skip_reason}')
@@ -4339,26 +4400,6 @@ def main():
                 _run_resolvers_cycle(snapshot)
             except Exception as e:
                 print(f'⚠️ RESOLVERS_CYCLE_FAILED: {e}')
-
-            # V3.6: استدعاء دوري حقيقي للتريلينج المتقدم (break-even Stage1 +
-            # ATR staged trailing Stage2) لكل الصفقات المفتوحة، لكل الاستراتيجيات
-            # الأربع (كان قبلها معطّلاً فعليًا — غير مُستدعى من حلقة main على
-            # الإطلاق، فقط مرة واحدة عند فتح الصفقة بمنطق بدائي مختلف وbug في
-            # فلتر الكومنت). هذا الاستدعاء مستقل تمامًا عن قرار الدخول لهذه
-            # الدورة — يعمل دائمًا طالما توفر snapshot صالح.
-            # Single coordination point for open-position management.
-            if not weekly_market_close_blocked:
-                _position_management = manage_open_positions(
-                    SYMBOL,
-                    snapshot.get('management_atr', snapshot.get('atr', 0.0)),
-                )
-                if not _position_management.get('ok'):
-                    print(
-                        f"⚠️ POSITION_MANAGER_DEGRADED | "
-                        f"errors={_position_management.get('errors', [])}"
-                    )
-                    time.sleep(CHECK_INTERVAL)
-                    continue
 
             # V3.5 PHASE-1 POST-INCIDENT FIX: reconcile the Portfolio Risk
             # Authority's in-memory open_trades against MT5's real position
@@ -5339,24 +5380,29 @@ def main():
                         entry_conditions=_entry_attribution['entry_conditions'],
                         entry_evidence=_entry_attribution['entry_evidence'],
                     )
+                    # Shape-agnostic read of the two fields this block branches
+                    # on: execute_trade returns the MT5 result object for a
+                    # market fill and the pending-order dict for a limit order.
+                    _result_retcode = (
+                        result.get('retcode')
+                        if isinstance(result, dict)
+                        else getattr(result, 'retcode', None)
+                    )
+                    _result_order = (
+                        result.get('order')
+                        if isinstance(result, dict)
+                        else getattr(result, 'order', None)
+                    )
                     append_trade_event(
                         'DECISION_EXECUTION_RESULT',
                         _decision_id,
-                        retcode=(
-                            result.get('retcode')
-                            if isinstance(result, dict)
-                            else getattr(result, 'retcode', None)
-                        ),
+                        retcode=_result_retcode,
                         comment=(
                             result.get('comment')
                             if isinstance(result, dict)
                             else getattr(result, 'comment', None)
                         ),
-                        order_ticket=(
-                            result.get('order')
-                            if isinstance(result, dict)
-                            else getattr(result, 'order', None)
-                        ),
+                        order_ticket=_result_order,
                         deal_ticket=(
                             result.get('deal')
                             if isinstance(result, dict)
@@ -5376,12 +5422,11 @@ def main():
 
                     if (
                         request.get('action') == mt5.TRADE_ACTION_PENDING
-                        and isinstance(result, dict)
-                        and result.get('retcode') == mt5.TRADE_RETCODE_PLACED
+                        and _result_retcode == mt5.TRADE_RETCODE_PLACED
                     ):
                         print(
                             '⏳ SMC LIMIT ORDER PLACED | '
-                            f"ticket={result.get('order')} entry={request['price']} "
+                            f"ticket={_result_order} entry={request['price']} "
                             f"expires={request['expiration']}"
                         )
                     elif result is not None and getattr(result, "retcode", None) == mt5.TRADE_RETCODE_DONE:

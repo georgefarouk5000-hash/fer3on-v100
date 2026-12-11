@@ -14,6 +14,7 @@
 import json
 import math
 import threading
+import types
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -174,6 +175,40 @@ def get_filled_volume(result, fallback=0.0):
     return 0.0
 
 
+# Fields every order result is read through, in this module and in its callers:
+# mt5.order_send returns a named tuple with exactly these names.
+_ORDER_RESULT_FIELDS = (
+    "retcode",
+    "comment",
+    "order",
+    "deal",
+    "price",
+    "volume",
+    "request",
+)
+
+
+def as_order_result(result):
+    """Return an order result that supports attribute access, whatever shape it came in.
+
+    mt5.order_send hands back a named tuple, so execute_trade's success path
+    reads `result.order`, `result.price` and `result.deal` as attributes.
+    submit_pending_smc_order builds a plain dict with the same field names, so
+    a dict reaching that path raised AttributeError on `result.order` after the
+    order had already been accepted by the server. Wrapping the dict keeps one
+    contract for the whole function and carries every field it had, the order
+    ticket included - nothing is defaulted away at the point of use.
+    """
+    if not isinstance(result, dict):
+        return result
+    view = types.SimpleNamespace(
+        **{field: None for field in _ORDER_RESULT_FIELDS}
+    )
+    for key, value in result.items():
+        setattr(view, key, value)
+    return view
+
+
 def submit_pending_smc_order(request, *, decision_id, signal):
     """Submit one validated SMC limit order without treating it as a fill."""
     if not MT5_AVAILABLE or mt5 is None:
@@ -264,18 +299,38 @@ def submit_pending_smc_order(request, *, decision_id, signal):
         return {"retcode": -20, "comment": "PENDING_ORDER_SEND_FAILED"}
     if result is None:
         return {"retcode": -20, "comment": "PENDING_ORDER_SEND_UNAVAILABLE"}
+    result = as_order_result(result)
     retcode = getattr(result, "retcode", None)
-    if retcode != getattr(mt5, "TRADE_RETCODE_PLACED", 10008):
-        return {
+    deal = getattr(result, "deal", None)
+    placed_retcode = getattr(mt5, "TRADE_RETCODE_PLACED", 10008)
+    if retcode == getattr(mt5, "TRADE_RETCODE_DONE", 10009) and not deal:
+        # FER3ON [PENDING-CONTRACT-1]: this server answers an accepted pending
+        # request with DONE (10009, "Request executed") and only an order
+        # ticket - nothing was filled. Report that as PLACED so every caller
+        # keeps the single contract it already branches on: PLACED means the
+        # order is working on the book, DONE means a deal exists. Before this,
+        # a resting limit order fell into execute_trade's fill path, was
+        # counted as an executed trade, and then crashed reading `result.order`
+        # off this dict.
+        retcode = placed_retcode
+    if retcode != placed_retcode:
+        payload = {
             "retcode": retcode,
             "comment": str(getattr(result, "comment", "") or "PENDING_ORDER_REJECTED"),
             "order": getattr(result, "order", None),
+            "deal": deal,
         }
+        if deal:
+            # Filled on submission: carry the real fill through so the success
+            # path records the deal instead of the requested volume.
+            payload["price"] = getattr(result, "price", None)
+            payload["volume"] = getattr(result, "volume", None) or volume
+        return payload
     return {
         "retcode": retcode,
         "comment": str(getattr(result, "comment", "") or "PENDING_ORDER_PLACED"),
         "order": getattr(result, "order", None),
-        "deal": getattr(result, "deal", None),
+        "deal": deal,
         "price": entry,
         "volume": volume,
     }
@@ -1503,6 +1558,16 @@ def execute_trade(
             strategy=_strat_key,
             preserve_structural_stop=preserve_structural_stop,
         )
+
+    # FER3ON [PENDING-CONTRACT-2]: one shape for everything below.
+    # mt5.order_send returns a named tuple; submit_pending_smc_order returns a
+    # dict with the same field names. Every read in the success path below (the
+    # ticket in the trade log, the memory record, the TP ladder, the analytics
+    # fill) uses attribute access, so a dict there raised AttributeError at the
+    # `ticket=` log line - after the order had already been accepted, losing
+    # the ticket and the whole record. Normalise once here rather than
+    # defaulting each field at each read, so no field is dropped.
+    result = as_order_result(result)
 
     try:
         append_trade_event(

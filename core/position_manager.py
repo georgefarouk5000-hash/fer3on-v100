@@ -25,6 +25,7 @@ def manage_open_positions(
         "ok": True,
         "trailing_ran": False,
         "tp_monitor_ran": False,
+        "decisions": [],
         "errors": [],
     }
     try:
@@ -34,7 +35,7 @@ def manage_open_positions(
             return result
 
         from core.trailing_stop import update_position_trailing
-        update_position_trailing(symbol, atr)
+        result["decisions"] = update_position_trailing(symbol, atr) or []
         result["trailing_ran"] = True
     except Exception as exc:
         result["ok"] = False
