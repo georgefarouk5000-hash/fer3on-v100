@@ -3986,6 +3986,96 @@ def _run_cycle_position_management(counter: int, snapshot: dict | None = None) -
     return True
 
 
+def _run_cycle_close_sync() -> dict:
+    """Sync MT5 closed deals and the reports that follow a close, once per cycle.
+
+    Called at the top of every cycle, before every early return, so a trade
+    that closes on a cycle with no entry signal is still written into
+    data/history, still reaches the loss-pause counter and still leaves
+    open_trades. It used to sit after the entry readiness gate, so a close in
+    a no-signal cycle was only picked up at the next restart.
+
+    Returns the sync result. `error` set means this cycle must not trade.
+    """
+    try:
+        history_sync = sync_mt5_history()
+        if history_sync.get('error'):
+            raise RuntimeError(history_sync['error'])
+        _register_confirmed_close_events(history_sync)
+        if history_sync.get('close_events'):
+            try:
+                from core.exit_manager import resolve_exit_outcomes
+                _exit_result = resolve_exit_outcomes(_resolver_candles_cache)
+                if not _exit_result.get('ok'):
+                    print(
+                        '[EXIT_SHADOW] Outcome resolver deferred: '
+                        f"{_exit_result.get('reason', 'unknown reason')}"
+                    )
+            except Exception as _exit_shadow_error:
+                print(
+                    f'⚠️ EXIT_SHADOW_RESOLUTION_FAILED: '
+                    f'{_exit_shadow_error}'
+                )
+            try:
+                sync_csv_to_truth_layer()
+                from analytics.truth_layer import persist_daily_report
+                from analytics.setup_analyzer import persist_setup_analysis_report
+                persist_daily_report()
+                _setup_report = persist_setup_analysis_report()
+                print(
+                    '[TRADE_ANALYTICS] close outcomes updated | '
+                    f"closed={len(history_sync['close_events'])} "
+                    f"strategies={len(_setup_report.get('strategies', {}))}"
+                )
+            except Exception as _analytics_error:
+                print(f'⚠️ TRADE_ANALYTICS_REFRESH_FAILED: {_analytics_error}')
+            try:
+                from analytics.shadow_system_report import persist_shadow_system_report
+                shadow_report = persist_shadow_system_report()
+                print(
+                    '[SHADOW_SYSTEM_REVIEW] refreshed after close | '
+                    f"decisions_due={shadow_report['summary']['decision_required_count']}"
+                )
+            except Exception as _shadow_report_error:
+                print(
+                    '⚠️ SHADOW_SYSTEM_REVIEW_FAILED after close: '
+                    f'{_shadow_report_error}'
+                )
+    except Exception as exc:
+        print(f'🛑 CLOSE_SYNC_BLOCK | cannot confirm recent MT5 closes: {exc}')
+        return {'error': str(exc), 'close_events': []}
+    return history_sync
+
+
+def _run_cycle_position_reconcile() -> bool:
+    """Reconcile open_trades with MT5's real position list, once per cycle.
+
+    Called at the top of every cycle, before every early return, so a trade
+    that closed on a cycle with no entry signal leaves open_trades instead of
+    blocking every later trade with PER_STRATEGY_MAX_OPEN_HIT until the next
+    restart. True when position state could be read and reconciled; False
+    blocks entries for this cycle, as before.
+    """
+    if not MT5_AVAILABLE or mt5 is None:
+        return True
+    try:
+        live_positions = mt5.positions_get(symbol=SYMBOL)
+        if live_positions is None:
+            print('🛑 RECONCILE_BLOCKED | MT5 position state unavailable')
+            return False
+        reconcile_result = reconcile_with_live_positions(live_positions)
+    except Exception as exc:
+        print(f'⚠️ reconcile_with_live_positions failed (non-fatal): {exc}')
+        return True
+    removed = reconcile_result.get('removed', 0)
+    imported = reconcile_result.get('imported', 0)
+    if removed:
+        print(f'🔧 RECONCILE | removed {removed} stale open_trades entr{"y" if removed == 1 else "ies"} not found on live MT5 positions')
+    if imported:
+        print(f'🔧 RECONCILE | imported {imported} live MT5 position{"" if imported == 1 else "s"} missing from open_trades (e.g. after a restart)')
+    return True
+
+
 def main():
     print('=' * 60)
     print('   FER3ON-AI-V3-PLUS-PLUS-PLUS')
@@ -4152,6 +4242,16 @@ def main():
             # position got no break-even, trailing or TP-ladder management for
             # the whole weekend.
             _management_ok = _run_cycle_position_management(counter)
+
+            # Closed deals and position state are synced here too, at the top
+            # of the cycle and before every early return below. They used to
+            # sit after the entry readiness gate, so a trade that closed on a
+            # cycle with no entry signal stayed OPEN in data/history and in
+            # open_trades, and its loss never reached the loss-pause counter,
+            # until the next restart. Entry evaluation still stays behind the
+            # gate.
+            history_sync = _run_cycle_close_sync()
+            _reconcile_ok = _run_cycle_position_reconcile()
 
             if weekly_market_close_blocked:
                 try:
@@ -4437,30 +4537,13 @@ def main():
             except Exception as e:
                 print(f'⚠️ RESOLVERS_CYCLE_FAILED: {e}')
 
-            # V3.5 PHASE-1 POST-INCIDENT FIX: reconcile the Portfolio Risk
-            # Authority's in-memory open_trades against MT5's real position
-            # list every single cycle. This is independent of WHY a mismatch
-            # could happen (ticket-id drift, a missed close-sync cycle, a
-            # restart that lost in-memory state, etc) — it just guarantees
-            # open_trades can never stay stuck pointing at a trade that
-            # isn't actually open anymore, which would otherwise block every
-            # future trade forever with PER_STRATEGY_MAX_OPEN_HIT.
-            try:
-                if MT5_AVAILABLE and mt5 is not None:
-                    _live_positions = mt5.positions_get(symbol=SYMBOL)
-                    if _live_positions is None:
-                        print('🛑 RECONCILE_BLOCKED | MT5 position state unavailable')
-                        time.sleep(CHECK_INTERVAL)
-                        continue
-                    _reconcile_result = reconcile_with_live_positions(_live_positions)
-                    _removed = _reconcile_result.get('removed', 0)
-                    _imported = _reconcile_result.get('imported', 0)
-                    if _removed:
-                        print(f'🔧 RECONCILE | removed {_removed} stale open_trades entr{"y" if _removed == 1 else "ies"} not found on live MT5 positions')
-                    if _imported:
-                        print(f'🔧 RECONCILE | imported {_imported} live MT5 position{"" if _imported == 1 else "s"} missing from open_trades (e.g. after a restart)')
-            except Exception as exc:
-                print(f'⚠️ reconcile_with_live_positions failed (non-fatal): {exc}')
+            # Position state was reconciled at the top of this cycle
+            # (_run_cycle_position_reconcile), before the weekly-close guard.
+            # Entries stay blocked when MT5 position state could not be read,
+            # exactly as before.
+            if not _reconcile_ok:
+                time.sleep(CHECK_INTERVAL)
+                continue
 
             # V3.5 PHASE-1: ASIA session hard filter — documented 22% WR / 86
             # trades. Stays off until proven otherwise on real data.
@@ -4878,55 +4961,12 @@ def main():
             # V3.0.1-SLTP-FIXED: LOSS-PAUSE GUARD
             # بعد خسارتين متتاليتين → انتظر إشارة CHoCH/BOS جديدة
             # =================================================================
-            history_sync = {}
-            try:
-                history_sync = sync_mt5_history()
-                if history_sync.get('error'):
-                    raise RuntimeError(history_sync['error'])
-                _register_confirmed_close_events(history_sync)
-                if history_sync.get('close_events'):
-                    try:
-                        from core.exit_manager import resolve_exit_outcomes
-                        _exit_result = resolve_exit_outcomes(
-                            _resolver_candles_cache
-                        )
-                        if not _exit_result.get('ok'):
-                            print(
-                                '[EXIT_SHADOW] Outcome resolver deferred: '
-                                f"{_exit_result.get('reason', 'unknown reason')}"
-                            )
-                    except Exception as _exit_shadow_error:
-                        print(
-                            f'⚠️ EXIT_SHADOW_RESOLUTION_FAILED: '
-                            f'{_exit_shadow_error}'
-                        )
-                    try:
-                        sync_csv_to_truth_layer()
-                        from analytics.truth_layer import persist_daily_report
-                        from analytics.setup_analyzer import persist_setup_analysis_report
-                        persist_daily_report()
-                        _setup_report = persist_setup_analysis_report()
-                        print(
-                            '[TRADE_ANALYTICS] close outcomes updated | '
-                            f"closed={len(history_sync['close_events'])} "
-                            f"strategies={len(_setup_report.get('strategies', {}))}"
-                        )
-                    except Exception as _analytics_error:
-                        print(f'⚠️ TRADE_ANALYTICS_REFRESH_FAILED: {_analytics_error}')
-                    try:
-                        from analytics.shadow_system_report import persist_shadow_system_report
-                        shadow_report = persist_shadow_system_report()
-                        print(
-                            '[SHADOW_SYSTEM_REVIEW] refreshed after close | '
-                            f"decisions_due={shadow_report['summary']['decision_required_count']}"
-                        )
-                    except Exception as _shadow_report_error:
-                        print(
-                            '⚠️ SHADOW_SYSTEM_REVIEW_FAILED after close: '
-                            f'{_shadow_report_error}'
-                        )
-            except Exception as exc:
-                print(f'🛑 CLOSE_SYNC_BLOCK | cannot confirm recent MT5 closes: {exc}')
+            # Closed deals were synced at the top of this cycle
+            # (_run_cycle_close_sync, before the weekly-close guard), so
+            # `history_sync` already holds this cycle's closes and the
+            # loss-pause counter is current. Entries stay blocked when that
+            # sync failed, exactly as before.
+            if history_sync.get('error'):
                 time.sleep(CHECK_INTERVAL)
                 continue
 
