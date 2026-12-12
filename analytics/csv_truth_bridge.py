@@ -181,6 +181,10 @@ def _csv_row_to_trade_record(row: dict) -> TradeRecord:
         entry_conditions=entry_conditions,
         is_win=is_win,
         build_id=str(row.get("build_id") or ""),
+        # ACCOUNT SCOPE: الحساب بيتنقل زي ما هو من صف trades.csv. صف مالوش
+        # account_id يفضل فاضي (ماينسبش لحساب غلط) — فلتر القراءة في
+        # analytics/truth_layer.py هو اللي بيقرر.
+        account_id=str(row.get("account_id") or "").strip(),
         extra={
             "source": "csv_truth_bridge",
             "exec_grade": str(row.get("exec_grade") or ""),
@@ -210,7 +214,9 @@ def sync_csv_to_truth_layer() -> dict:
     الصفوف غير النهائية بتتفرّق بين عدّادين حسب الحساب (شوف _belongs_to_other_account):
       - skipped_open          ← صفوف غير نهائية على الحساب الحالي (أو مش معرّفة الحساب)
       - skipped_other_account ← صفوف غير نهائية مسجّلة على حساب MT5 تاني
-    صفوف الحساب التاني النهائية بتتزامن زي الأول بالظبط — التغيير عدّاد فقط.
+    صفوف الحساب التاني النهائية بتتزامن زي الأول بالظبط (أرشيف، ماتتمسحش)،
+    بس بتدخل مسجّلة بحسابها من trades.csv — فتقرير الحساب الحالي مايعدّهاش
+    (فلتر الحساب في analytics/truth_layer.py).
 
     Returns dict: {"synced": int, "skipped_open": int,
                    "skipped_other_account": int, "already_exists": int}
