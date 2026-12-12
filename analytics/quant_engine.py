@@ -31,6 +31,7 @@ from dataclasses import dataclass, asdict
 from typing import Any, Dict, List, Optional
 
 from analytics.truth_layer import TradeRecord, load_all_trades, filter_trades, compute_metrics
+from core.account_scope import get_report_account_id
 from core.settings import (
     BASE_ACCOUNT_BALANCE,
     QUANT_MIN_TRADES_FOR_HEALTH,
@@ -172,6 +173,13 @@ def evaluate_strategy_health(strategy: str, trades: Optional[List[TradeRecord]] 
     عنق زجاجة فعليًا (يُقاس، لا يُخمَّن)، الحل المقترح: تخزين مؤقت بفاصل
     زمني (مثلاً تحديث كل N دقيقة بدل كل صفقة) بدل قراءة القرص في كل نداء.
 
+    ACCOUNT SCOPE: الصفوف اللي بيتحكم عليها هي صفوف الحساب اللي البوت شغال
+    عليه بس — بنفس القاعدة الواحدة اللي في core/build_scope.py::account_in_scope
+    (الحساب من core/account_scope.py::get_report_account_id). صف مالوش
+    account_id خالص (بيانات اتسجلت قبل ما العمود يتضاف) بيفضل داخل النطاق،
+    زي باقي الفلترة بالحرف. من غير الفلتر ده كان أداء حساب MT5 تاني على نفس
+    البيلد بيدخل في risk_multiplier اللي بيتحوّل للوت في core/trade_executor.py.
+
     Parameters
     ----------
     strategy : active strategy name
@@ -190,6 +198,12 @@ def evaluate_strategy_health(strategy: str, trades: Optional[List[TradeRecord]] 
         # penalties (unified_decision.py QUANT_HEALTH_WEAK) based on a
         # blend that included a strategy version that no longer runs.
         trades = filter_trades(all_trades, strategy=strat, build_id=BUILD_ID)
+
+    # ACCOUNT SCOPE: نفس القاعدة الواحدة اللي في core/build_scope.py::
+    # account_in_scope — صف بحساب صريح مختلف عن الحساب الحالي بيخرج، وصف
+    # مالوش account_id بيفضل داخل النطاق (توافق خلفي بالحرف). الحساب اللي
+    # بيتقاس هو اللي البوت شغال عليه (get_report_account_id).
+    trades = filter_trades(trades, account_id=get_report_account_id())
 
     n = len(trades)
 
