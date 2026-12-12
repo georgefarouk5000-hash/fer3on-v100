@@ -122,6 +122,7 @@ from core.trade_executor import (
     execute_trade,
     get_filled_volume,
 )
+from core.pending_order_registry import register_filled_orders
 from core.adaptive_sl_tp_engine import calculate_adaptive_sl_tp
 from core.position_manager import manage_open_positions
 from core.loss_pause_guard import (
@@ -4047,6 +4048,32 @@ def _run_cycle_close_sync() -> dict:
     return history_sync
 
 
+def _run_cycle_pending_fill_register() -> None:
+    """Record any captured SMC limit order that has filled, once per cycle.
+
+    An SMC entry is a pending LIMIT order, so nothing records it at placement.
+    Called at the top of every cycle, before the close sync and the position
+    reconcile: a filled limit trade then gets its open-time row and its
+    open_trades entry with the real risk before the reconcile could import the
+    position with risk 0, and before a close in the same cycle could write a
+    thin SYNC row for it.
+    """
+    try:
+        pending_fills = register_filled_orders(SYMBOL)
+    except Exception as exc:
+        print(
+            '⚠️ PENDING_FILL_REGISTER_FAILED: '
+            f'{type(exc).__name__}: {exc}'
+        )
+        return
+    if pending_fills.get('blocked'):
+        print(f"🛑 PENDING_FILL_REGISTER_BLOCK | {pending_fills['blocked']}")
+    if pending_fills.get('registered'):
+        print(
+            f"🧾 PENDING_FILL_REGISTERED | count={pending_fills['registered']}"
+        )
+
+
 def _run_cycle_position_reconcile() -> bool:
     """Reconcile open_trades with MT5's real position list, once per cycle.
 
@@ -4249,7 +4276,10 @@ def main():
             # cycle with no entry signal stayed OPEN in data/history and in
             # open_trades, and its loss never reached the loss-pause counter,
             # until the next restart. Entry evaluation still stays behind the
-            # gate.
+            # gate. A captured SMC limit order that has filled is registered
+            # just above both, so its open-time row exists before the close
+            # sync could write a thin SYNC row for it.
+            _run_cycle_pending_fill_register()
             history_sync = _run_cycle_close_sync()
             _reconcile_ok = _run_cycle_position_reconcile()
 

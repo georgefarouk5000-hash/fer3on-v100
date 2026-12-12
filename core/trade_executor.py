@@ -45,6 +45,7 @@ from core.settings import (
     TRADE_EXECUTOR_LOG_PATH,
     SMC_MAGIC,
 )
+from core.pending_order_registry import forget_placed_order, remember_placed_order
 from core.test_mode_manager import register_trade as register_test_mode_trade
 from core.trade_logger import log_trade as persist_trade_log
 from core.trade_identity import resolve_trade_identity, strategy_from_magic
@@ -390,6 +391,7 @@ def cancel_invalidated_smc_pending_orders(symbol, tick):
         if result is None or getattr(result, "retcode", None) != mt5.TRADE_RETCODE_DONE:
             return {"ok": False, "reason": "PENDING_CANCEL_REJECTED"}
         cancelled += 1
+        forget_placed_order(ticket, 'PENDING_ORDER_CANCELLED')
         try:
             from core.trade_event_ledger import append_trade_event
 
@@ -1645,6 +1647,82 @@ def execute_trade(
         request.get("action") == mt5.TRADE_ACTION_PENDING
         and result_retcode == getattr(mt5, "TRADE_RETCODE_PLACED", 10008)
     ):
+        # A limit order returns PLACED with no deal, so every open-time record
+        # below (persist_trade_log / save_trade_memory / record_trade_open)
+        # never runs for it. Capture the entry metadata that only exists here,
+        # while the order is still in memory, so core.pending_order_registry
+        # can write those same records when the order fills.
+        try:
+            remember_placed_order(
+                getattr(result, "order", None),
+                {
+                    'strategy': _strat_key,
+                    'signal': signal,
+                    'symbol': request.get('symbol'),
+                    'magic': int(request.get('magic') or magic or 0),
+                    'volume': float(request.get('volume', lot) or 0.0),
+                    'entry_price': request.get('price'),
+                    'stop_price': request.get('sl'),
+                    'target_price': request.get('tp'),
+                    'sl_dist': sl_dist,
+                    'tp_dist': tp_dist,
+                    'rr_ratio': rr_ratio,
+                    'risk_percent': risk_percent,
+                    'exec_grade': exec_grade,
+                    'brain_score': final_brain.get('final_score', 0),
+                    'quality_score': quality_score,
+                    'confidence_pct': confidence.get('pct', 0),
+                    'market_regime': market_regime,
+                    'atr': atr,
+                    'session': session,
+                    'decision_id': decision_id,
+                    'stop_source': (
+                        stop_diagnostics or {}
+                    ).get('selected_stop_source'),
+                    'stop_anchor_price': (
+                        stop_diagnostics or {}
+                    ).get('selected_swing'),
+                    'stop_anchor_index': (
+                        (stop_diagnostics or {}).get('selected_stop_anchor') or {}
+                    ).get('index'),
+                    'stop_anchor_label': (
+                        (stop_diagnostics or {}).get('selected_stop_anchor') or {}
+                    ).get('label'),
+                    'stop_reason': (
+                        stop_diagnostics or {}
+                    ).get('stop_selection_reason'),
+                    'stop_buffer': (
+                        stop_diagnostics or {}
+                    ).get('structure_buffer'),
+                    'entry_reason': entry_reason or '',
+                    'entry_conditions': json.dumps(
+                        entry_conditions or [],
+                        ensure_ascii=False,
+                        default=str,
+                    ),
+                    'tp_tiers': (
+                        json.dumps(tp_tiers, ensure_ascii=False)
+                        if tp_tiers is not None else None
+                    ),
+                    'choch_state': choch_state,
+                    'choch_strength': choch_strength,
+                    'liq_map_score': liq_map_score,
+                    'liq_map_dir': liq_map_dir,
+                    'mtf_strength': mtf_strength,
+                    'mtf_structural': mtf_structural,
+                    'size_mode': size_mode,
+                },
+            )
+        except Exception as pending_capture_error:
+            _log_executor_exception(
+                'PENDING_ENTRY_CAPTURE_FAILED',
+                pending_capture_error,
+                strategy=_strat_key,
+            )
+            print(
+                '⚠️ PENDING_ENTRY_CAPTURE_FAILED: '
+                f'{pending_capture_error}'
+            )
         return result
 
     if result_retcode != mt5.TRADE_RETCODE_DONE:
