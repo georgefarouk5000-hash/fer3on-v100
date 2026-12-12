@@ -30,7 +30,47 @@ from typing import List, Set
 from analytics.truth_layer import TradeRecord, append_trade, load_all_trades
 from core.data_integrity import HISTORY_FILE
 
+try:
+    from core.account_scope import get_cached_account_id as _get_cached_account_id
+except Exception:  # pragma: no cover - بيئة بدون account_scope
+    def _get_cached_account_id():
+        return ""
+
 FINAL_TRADE_RESULTS = {"WIN", "LOSS", "BREAKEVEN"}
+
+
+# =============================================================================
+# ACCOUNT SCOPE FOR THE NON-FINAL ROW COUNT
+# =============================================================================
+# trades.csv سجل واحد لكل الحسابات على الديسك (زي ai_memory.csv) — صفوف الحساب
+# القديم بتفضل فيه بعد تغيير الحساب. المشكلة اللي الدالتين دول بيحلوها:
+# skipped_open كان بيعدّ *كل* صف مش نهائي في الملف، فحساب جديد فاضي كان
+# بيقول skipped_open=2 بسبب صفوف قديمة لحسابات تانية — إحصائية كاذبة عن حساب
+# مفيهوش ولا صفقة.
+#
+# نفس قاعدة core/build_scope.py::_is_current_account بالحرف:
+#   - الصف اللي مالوش account_id خالص (قبل ما العمود ده يتضاف) مايتستبعدش.
+#   - الاستبعاد بس لو الصف *فيه* account_id صريح ومختلف عن الحساب الحالي.
+#
+# فرق واحد مقصود: لو الحساب الحالي نفسه غير معروف (MT5 مش متصل، سكريبت
+# تقارير أوفلاين) مانقولش على صف إنه "حساب تاني" — عدم اليقين مش دليل، زي
+# ما core/account_scope.py بيقول. في الحالة دي الصف يفضل يتعدّ في skipped_open
+# زي القديم بالظبط.
+def _current_account_id() -> str:
+    try:
+        return str(_get_cached_account_id() or "").strip()
+    except Exception:
+        return ""
+
+
+def _belongs_to_other_account(row: dict, current_account: str) -> bool:
+    """True لو الصف مسجّل بحساب MT5 صريح غير الحساب الحالي."""
+    if not current_account:
+        return False
+    account_id = str(row.get("account_id") or "").strip()
+    if not account_id:
+        return False
+    return account_id != current_account
 
 
 # =============================================================================
@@ -167,11 +207,22 @@ def sync_csv_to_truth_layer() -> dict:
     يعتمد على ticket كمفتاح مقارنة (لا يُكرَّر).
     يتجاهل صفوف OPEN تمامًا (profit=0, result=OPEN).
 
-    Returns dict: {"synced": int, "skipped_open": int, "already_exists": int}
+    الصفوف غير النهائية بتتفرّق بين عدّادين حسب الحساب (شوف _belongs_to_other_account):
+      - skipped_open          ← صفوف غير نهائية على الحساب الحالي (أو مش معرّفة الحساب)
+      - skipped_other_account ← صفوف غير نهائية مسجّلة على حساب MT5 تاني
+    صفوف الحساب التاني النهائية بتتزامن زي الأول بالظبط — التغيير عدّاد فقط.
+
+    Returns dict: {"synced": int, "skipped_open": int,
+                   "skipped_other_account": int, "already_exists": int}
     """
     if not os.path.exists(HISTORY_FILE):
         print("ℹ️ CSV_BRIDGE: trades.csv غير موجود — لا شيء للمزامنة")
-        return {"synced": 0, "skipped_open": 0, "already_exists": 0}
+        return {
+            "synced": 0,
+            "skipped_open": 0,
+            "skipped_other_account": 0,
+            "already_exists": 0,
+        }
 
     # جمع التذاكر الموجودة حاليًا في truth_layer لمنع التكرار
     existing_tickets: Set[int] = {
@@ -180,7 +231,9 @@ def sync_csv_to_truth_layer() -> dict:
 
     synced = 0
     skipped_open = 0
+    skipped_other_account = 0
     already_exists = 0
+    current_account = _current_account_id()
 
     try:
         with open(HISTORY_FILE, "r", encoding="utf-8", newline="") as f:
@@ -190,7 +243,11 @@ def sync_csv_to_truth_layer() -> dict:
 
                 # Only confirmed terminal outcomes belong in performance analytics.
                 if result not in FINAL_TRADE_RESULTS:
-                    skipped_open += 1
+                    # حساب تاني = مش صفقة مفتوحة هنا، فمش skipped_open.
+                    if _belongs_to_other_account(row, current_account):
+                        skipped_other_account += 1
+                    else:
+                        skipped_open += 1
                     continue
 
                 try:
@@ -215,13 +272,25 @@ def sync_csv_to_truth_layer() -> dict:
 
     except Exception as e:
         print(f"❌ CSV_BRIDGE: خطأ في قراءة trades.csv: {e}")
-        return {"synced": 0, "skipped_open": skipped_open, "already_exists": already_exists}
+        return {
+            "synced": 0,
+            "skipped_open": skipped_open,
+            "skipped_other_account": skipped_other_account,
+            "already_exists": already_exists,
+        }
 
     print(
         f"✅ CSV_BRIDGE: مزامنة مكتملة | "
-        f"synced={synced} | skipped_open={skipped_open} | already_exists={already_exists}"
+        f"synced={synced} | skipped_open={skipped_open} | "
+        f"skipped_other_account={skipped_other_account} | "
+        f"already_exists={already_exists}"
     )
-    return {"synced": synced, "skipped_open": skipped_open, "already_exists": already_exists}
+    return {
+        "synced": synced,
+        "skipped_open": skipped_open,
+        "skipped_other_account": skipped_other_account,
+        "already_exists": already_exists,
+    }
 
 
 # =============================================================================
