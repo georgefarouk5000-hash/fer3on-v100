@@ -132,6 +132,37 @@ def connect_mt5():
     return True
 
 
+def mt5_connection_alive() -> bool:
+    """True when MT5 answers and the terminal reports a live connection."""
+    if not MT5_AVAILABLE or mt5 is None:
+        return True
+    try:
+        terminal = mt5.terminal_info()
+    except Exception:
+        return False
+    if terminal is None:
+        return False
+    return bool(getattr(terminal, "connected", False))
+
+
+def reconnect_mt5() -> bool:
+    """Re-initialise MT5 once after the terminal dropped.
+
+    Same call as the startup connect (no arguments, so the terminal's last
+    path and credentials are reused). Returns True when MT5 is usable again.
+    """
+    if not MT5_AVAILABLE or mt5 is None:
+        return True
+    try:
+        mt5.shutdown()
+    except Exception:
+        pass
+    try:
+        return bool(mt5.initialize())
+    except Exception:
+        return False
+
+
 def mt5_last_error_text() -> str:
     """Return MT5's last API error for diagnostics without masking failures."""
     if mt5 is None:

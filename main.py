@@ -3,6 +3,7 @@ import sys
 import time
 import threading
 import math
+import traceback
 from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Optional
@@ -74,7 +75,9 @@ from core.professional_swing_structure import (
     evaluate_entry_readiness,
     select_structural_targets,
 )
-from core.mt5_compat import MT5_AVAILABLE, connect_mt5, mt5
+from core.mt5_compat import (
+    MT5_AVAILABLE, connect_mt5, mt5, mt5_connection_alive, reconnect_mt5,
+)
 from core.mt5_history_sync import sync_mt5_history
 from analytics.csv_truth_bridge import sync_csv_to_truth_layer
 from analytics.execution_quality import calculate_execution_quality_score, calculate_regime_fit_score
@@ -102,6 +105,7 @@ from core.settings import (
     BREAKEVEN_BUFFER_ATR, MULTI_TP_PROFILE,
     SHADOW_ONLY_RUNTIME, SHADOW_RUN_MAX_CYCLES,
     HISTORY_DIR,
+    BUILD_ID,
     PROACTIVE_OPPORTUNITY_SCAN_ENABLED,
     PROACTIVE_OPPORTUNITY_SCAN_INTERVAL,
     TP_ATR_CAP_MULT, TP_SL_MULT,
@@ -132,7 +136,7 @@ from core.loss_pause_guard import (
     get_status as get_loss_pause_status,
 )
 from core.watchdog import run_watchdog_cycle
-from core.telegram_bot import check_telegram_health
+from core.telegram_bot import check_telegram_health, send_telegram_message
 from core.trade_identity import magic_from_strategy, strategy_from_magic
 
 # =============================================================================
@@ -4103,6 +4107,77 @@ def _run_cycle_position_reconcile() -> bool:
     return True
 
 
+# =============================================================================
+# RESILIENCE (unattended window): alerts, cycle crash guard, MT5 reconnect.
+# None of this touches a trading decision: no strategy, entry, sizing or price
+# logic is read or changed here.
+# =============================================================================
+
+_ALERT_STATE: dict[str, str] = {}
+_MT5_RECONNECT_ATTEMPTS = 0
+
+
+def _alert(tag: str, state: str, message: str = '') -> None:
+    """Send one Telegram message per state change; a repeated state stays quiet.
+
+    An unconfigured Telegram bot sends nothing: send_telegram_message prints
+    one "not configured" line and returns False.
+    """
+    if _ALERT_STATE.get(tag) == state:
+        return
+    _ALERT_STATE[tag] = state
+    if message:
+        send_telegram_message(message)
+
+
+def _ensure_mt5_connection() -> None:
+    """Re-initialise MT5 when the terminal dropped; one attempt per cycle.
+
+    The retry cadence is the cycle itself (CHECK_INTERVAL, already in settings),
+    so no new interval, cap or attempt count is introduced, and an attempt is
+    never abandoned: the bot retries every cycle until MT5 answers again.
+    """
+    global _MT5_RECONNECT_ATTEMPTS
+    if mt5_connection_alive():
+        if _MT5_RECONNECT_ATTEMPTS:
+            print(f'✅ MT5_RECONNECTED | after {_MT5_RECONNECT_ATTEMPTS} attempt(s)')
+            _alert('mt5', 'up', f'✅ MT5 رجع اشتغل بعد {_MT5_RECONNECT_ATTEMPTS} محاولة')
+            _MT5_RECONNECT_ATTEMPTS = 0
+        return
+    _MT5_RECONNECT_ATTEMPTS += 1
+    _reconnected = reconnect_mt5()
+    print(
+        f'🔌 MT5_RECONNECT | attempt={_MT5_RECONNECT_ATTEMPTS} | '
+        f'{"OK" if _reconnected else "FAILED"}'
+    )
+    if not _reconnected:
+        _alert('mt5', 'down', '🛑 MT5 فصل — بحاول أوصل تاني كل دورة')
+        return
+    print(f'✅ MT5_RECONNECTED | after {_MT5_RECONNECT_ATTEMPTS} attempt(s)')
+    _alert('mt5', 'up', f'✅ MT5 رجع اشتغل بعد {_MT5_RECONNECT_ATTEMPTS} محاولة')
+    _MT5_RECONNECT_ATTEMPTS = 0
+
+
+def _handle_cycle_exception(exc: BaseException, counter: int) -> None:
+    """Log one unexpected cycle failure; that cycle is skipped, the bot lives on.
+
+    KeyboardInterrupt and SystemExit are not Exception subclasses, so they still
+    stop the bot. If the failure came after an order was sent but before its row
+    was written, the next cycle's _run_cycle_position_reconcile imports that live
+    MT5 position into open_trades with risk_percent 0.0
+    (meta.source=reconcile_import), so the position is tracked from the next
+    cycle; if MT5 is unreachable at that moment RECONCILE_BLOCKED prints instead
+    and entries stay blocked until MT5 answers.
+    """
+    print(f'🛑 CYCLE_EXCEPTION | cycle={counter} | {type(exc).__name__}: {exc}')
+    traceback.print_exc()
+    _alert(
+        'cycle_exception',
+        f'{type(exc).__name__}: {exc}',
+        f'🛑 دورة وقعت بخطأ والبوت كمل: {type(exc).__name__}: {exc}',
+    )
+
+
 def main():
     print('=' * 60)
     print('   FER3ON-AI-V3-PLUS-PLUS-PLUS')
@@ -4131,6 +4206,14 @@ def main():
     else:
         print(f'Account balance: ${startup_balance:.2f} (MT5)')
         sync_portfolio_equity(startup_balance)
+    _balance_text = f'${startup_balance:.2f}' if startup_balance is not None else 'مش متاح'
+    _startup_account = mt5.account_info() if MT5_AVAILABLE else None
+    send_telegram_message(
+        '▶️ البوت اشتغل | '
+        f"حساب {getattr(_startup_account, 'login', '?')} | "
+        f'رصيد {_balance_text} | '
+        f"MT5 {'متصل' if mt5_connection_alive() else 'مش متصل'} | {BUILD_ID}"
+    )
     print(f'Max daily trades: {MAX_DAILY_TRADES}')
     print(f'Testing mode lot caps: {TESTING_MODE_LOT_CAPS}')
 
@@ -4222,807 +4305,1490 @@ def main():
                 break
             counter += 1
             loop_start = time.time()
-            now = datetime.now(timezone.utc)
-            weekly_market_close_blocked = is_weekly_market_close_blocked(now)
-            tick = mt5.symbol_info_tick(SYMBOL) if mt5 is not None else None
-            observed_tick_age_seconds = _observe_tick_freshness(
-                tick,
-                time.monotonic(),
-            )
-            tick_error = None
-            if tick is None:
-                from core.mt5_compat import mt5_last_error_text
-
-                tick_error = mt5_last_error_text()
             try:
-                symbol_info = mt5.symbol_info(SYMBOL) if mt5 is not None else None
-            except Exception as symbol_info_error:
-                symbol_info = None
-                print(
-                    "[MARKET_STATUS_QUERY_FAILED] "
-                    f"{type(symbol_info_error).__name__}: {symbol_info_error}"
+                _ensure_mt5_connection()
+                now = datetime.now(timezone.utc)
+                weekly_market_close_blocked = is_weekly_market_close_blocked(now)
+                tick = mt5.symbol_info_tick(SYMBOL) if mt5 is not None else None
+                observed_tick_age_seconds = _observe_tick_freshness(
+                    tick,
+                    time.monotonic(),
                 )
-            _refresh_mt5_utc_offset(tick, now)
+                tick_error = None
+                if tick is None:
+                    from core.mt5_compat import mt5_last_error_text
 
-            if not weekly_market_close_blocked:
+                    tick_error = mt5_last_error_text()
                 try:
-                    from core.daily_trade_manager import manage_daily_positions
-                    manage_daily_positions(SYMBOL)
-                except Exception as _daily_management_error:
-                    print(f'⚠️ DAILY_POSITION_MANAGEMENT_ERROR (non-fatal): {_daily_management_error}')
-
-            _print_minute_report(
-                counter,
-                now,
-                tick,
-                tick_error,
-                symbol_info,
-                weekly_market_close_blocked,
-                observed_tick_age_seconds,
-            )
-
-            # Open-position management runs here, at the top of the cycle and
-            # before every early return below: the weekly-close guard, the SMC
-            # pending-order guard and the entry readiness gate. It used to sit
-            # after the weekly-close guard, so every cycle from Friday 22:00
-            # Cairo to Monday 00:00 Cairo `continue`d past it and an open
-            # position got no break-even, trailing or TP-ladder management for
-            # the whole weekend.
-            _management_ok = _run_cycle_position_management(counter)
-
-            # Closed deals and position state are synced here too, at the top
-            # of the cycle and before every early return below. They used to
-            # sit after the entry readiness gate, so a trade that closed on a
-            # cycle with no entry signal stayed OPEN in data/history and in
-            # open_trades, and its loss never reached the loss-pause counter,
-            # until the next restart. Entry evaluation still stays behind the
-            # gate. A captured SMC limit order that has filled is registered
-            # just above both, so its open-time row exists before the close
-            # sync could write a thin SYNC row for it.
-            _run_cycle_pending_fill_register()
-            history_sync = _run_cycle_close_sync()
-            _reconcile_ok = _run_cycle_position_reconcile()
-
-            if weekly_market_close_blocked:
-                try:
-                    from core.weekly_close_manager import (
-                        close_bot_positions_for_weekly_close,
+                    symbol_info = mt5.symbol_info(SYMBOL) if mt5 is not None else None
+                except Exception as symbol_info_error:
+                    symbol_info = None
+                    print(
+                        "[MARKET_STATUS_QUERY_FAILED] "
+                        f"{type(symbol_info_error).__name__}: {symbol_info_error}"
                     )
+                _refresh_mt5_utc_offset(tick, now)
 
-                    weekly_close_result = close_bot_positions_for_weekly_close(
-                        symbol=SYMBOL,
-                        now=now,
-                        mt5_module=mt5,
-                        mt5_available=MT5_AVAILABLE,
-                    )
-                    if (
-                        weekly_close_result.get("closed_positions")
-                        or weekly_close_result.get("cancelled_orders")
-                        or weekly_close_result.get("errors")
-                        or weekly_close_result.get("report_unresolved")
-                    ):
-                        print(
-                            "[WEEKLY_CLOSE] "
-                            f"closed={weekly_close_result.get('closed_positions', 0)} "
-                            f"cancelled_pending="
-                            f"{weekly_close_result.get('cancelled_orders', 0)} "
-                            f"remaining="
-                            f"{weekly_close_result.get('remaining_positions', [])} "
-                            f"errors={weekly_close_result.get('errors', [])}"
+                if not weekly_market_close_blocked:
+                    try:
+                        from core.daily_trade_manager import manage_daily_positions
+                        manage_daily_positions(SYMBOL)
+                    except Exception as _daily_management_error:
+                        print(f'⚠️ DAILY_POSITION_MANAGEMENT_ERROR (non-fatal): {_daily_management_error}')
+
+                _print_minute_report(
+                    counter,
+                    now,
+                    tick,
+                    tick_error,
+                    symbol_info,
+                    weekly_market_close_blocked,
+                    observed_tick_age_seconds,
+                )
+
+                # Open-position management runs here, at the top of the cycle and
+                # before every early return below: the weekly-close guard, the SMC
+                # pending-order guard and the entry readiness gate. It used to sit
+                # after the weekly-close guard, so every cycle from Friday 22:00
+                # Cairo to Monday 00:00 Cairo `continue`d past it and an open
+                # position got no break-even, trailing or TP-ladder management for
+                # the whole weekend.
+                _management_ok = _run_cycle_position_management(counter)
+
+                # Closed deals and position state are synced here too, at the top
+                # of the cycle and before every early return below. They used to
+                # sit after the entry readiness gate, so a trade that closed on a
+                # cycle with no entry signal stayed OPEN in data/history and in
+                # open_trades, and its loss never reached the loss-pause counter,
+                # until the next restart. Entry evaluation still stays behind the
+                # gate. A captured SMC limit order that has filled is registered
+                # just above both, so its open-time row exists before the close
+                # sync could write a thin SYNC row for it.
+                _run_cycle_pending_fill_register()
+                history_sync = _run_cycle_close_sync()
+                _reconcile_ok = _run_cycle_position_reconcile()
+
+                if weekly_market_close_blocked:
+                    try:
+                        from core.weekly_close_manager import (
+                            close_bot_positions_for_weekly_close,
                         )
-                    if weekly_close_result.get("closed_positions"):
-                        try:
-                            weekly_history_sync = sync_mt5_history()
-                            if weekly_history_sync.get("error"):
-                                print(
-                                    "[WEEKLY_CLOSE] history sync failed: "
-                                    f"{weekly_history_sync['error']}"
-                                )
-                            else:
-                                _register_confirmed_close_events(
-                                    weekly_history_sync
-                                )
-                        except Exception as weekly_sync_error:
-                            print(
-                                "[WEEKLY_CLOSE] history sync exception: "
-                                f"{type(weekly_sync_error).__name__}: "
-                                f"{weekly_sync_error}"
-                            )
-                except Exception as weekly_close_error:
-                    print(
-                        "[WEEKLY_CLOSE] execution failed: "
-                        f"{type(weekly_close_error).__name__}: {weekly_close_error}"
-                    )
-                print(
-                    '🛑 WEEKLY_MARKET_CLOSE_BLOCK | '
-                    'new entries are blocked; bot positions are liquidated from '
-                    'Friday 22:00 Cairo ahead of the 23:00 close'
-                )
-                time.sleep(CHECK_INTERVAL)
-                continue
 
-            if MT5_AVAILABLE:
-                pending_state = cancel_invalidated_smc_pending_orders(SYMBOL, tick)
-                if not pending_state.get('ok'):
+                        weekly_close_result = close_bot_positions_for_weekly_close(
+                            symbol=SYMBOL,
+                            now=now,
+                            mt5_module=mt5,
+                            mt5_available=MT5_AVAILABLE,
+                        )
+                        if (
+                            weekly_close_result.get("closed_positions")
+                            or weekly_close_result.get("cancelled_orders")
+                            or weekly_close_result.get("errors")
+                            or weekly_close_result.get("report_unresolved")
+                        ):
+                            print(
+                                "[WEEKLY_CLOSE] "
+                                f"closed={weekly_close_result.get('closed_positions', 0)} "
+                                f"cancelled_pending="
+                                f"{weekly_close_result.get('cancelled_orders', 0)} "
+                                f"remaining="
+                                f"{weekly_close_result.get('remaining_positions', [])} "
+                                f"errors={weekly_close_result.get('errors', [])}"
+                            )
+                        if weekly_close_result.get("closed_positions"):
+                            try:
+                                weekly_history_sync = sync_mt5_history()
+                                if weekly_history_sync.get("error"):
+                                    print(
+                                        "[WEEKLY_CLOSE] history sync failed: "
+                                        f"{weekly_history_sync['error']}"
+                                    )
+                                else:
+                                    _register_confirmed_close_events(
+                                        weekly_history_sync
+                                    )
+                            except Exception as weekly_sync_error:
+                                print(
+                                    "[WEEKLY_CLOSE] history sync exception: "
+                                    f"{type(weekly_sync_error).__name__}: "
+                                    f"{weekly_sync_error}"
+                                )
+                    except Exception as weekly_close_error:
+                        print(
+                            "[WEEKLY_CLOSE] execution failed: "
+                            f"{type(weekly_close_error).__name__}: {weekly_close_error}"
+                        )
                     print(
-                        '🛑 SMC_PENDING_MANAGEMENT_BLOCK | '
-                        f"{pending_state.get('reason', 'UNKNOWN')}"
+                        '🛑 WEEKLY_MARKET_CLOSE_BLOCK | '
+                        'new entries are blocked; bot positions are liquidated from '
+                        'Friday 22:00 Cairo ahead of the 23:00 close'
+                    )
+                    _alert(
+                        'entry_block', 'WEEKLY_CLOSE',
+                        '🛑 السوق مقفول (ويك إند) — الدخول متوقف لحد ما يفتح',
                     )
                     time.sleep(CHECK_INTERVAL)
                     continue
-                if pending_state.get('cancelled'):
+
+                if MT5_AVAILABLE:
+                    pending_state = cancel_invalidated_smc_pending_orders(SYMBOL, tick)
+                    if not pending_state.get('ok'):
+                        print(
+                            '🛑 SMC_PENDING_MANAGEMENT_BLOCK | '
+                            f"{pending_state.get('reason', 'UNKNOWN')}"
+                        )
+                        _alert(
+                            'entry_block',
+                            f'SMC_PENDING:{pending_state.get("reason", "UNKNOWN")}',
+                            '🛑 الدخول متوقف: مش قادر أدير أوامر SMC المعلقة',
+                        )
+                        time.sleep(CHECK_INTERVAL)
+                        continue
+                    if pending_state.get('cancelled'):
+                        print(
+                            f"🧹 SMC_PENDING_INVALIDATED | "
+                            f"cancelled={pending_state['cancelled']}"
+                        )
+
+                try:
+                    _run_impulse_retest(SYMBOL)
+                except Exception as _impulse_retest_error:
                     print(
-                        f"🧹 SMC_PENDING_INVALIDATED | "
-                        f"cancelled={pending_state['cancelled']}"
+                        '🛑 IMPULSE_RETEST_RUNTIME_ERROR | '
+                        f'{type(_impulse_retest_error).__name__}: {_impulse_retest_error}'
                     )
-
-            try:
-                _run_impulse_retest(SYMBOL)
-            except Exception as _impulse_retest_error:
-                print(
-                    '🛑 IMPULSE_RETEST_RUNTIME_ERROR | '
-                    f'{type(_impulse_retest_error).__name__}: {_impulse_retest_error}'
-                )
-            try:
-                _run_tsm(SYMBOL)
-            except Exception as _tsm_error:
-                print(
-                    '🛑 TSM_RUNTIME_ERROR | '
-                    f'{type(_tsm_error).__name__}: {_tsm_error}'
-                )
-            try:
-                _run_fer3on_plus4(SYMBOL)
-            except Exception as _plus4_error:
-                print(
-                    '🛑 FER3ON_PLUS4_RUNTIME_ERROR | '
-                    f'{type(_plus4_error).__name__}: {_plus4_error}'
-                )
-            try:
-                _run_fer3on_plus2(SYMBOL)
-            except Exception as _plus2_error:
-                print(
-                    '🛑 FER3ON_PLUS2_RUNTIME_ERROR | '
-                    f'{type(_plus2_error).__name__}: {_plus2_error}'
-                )
-
-            snapshot = _build_live_snapshot(SYMBOL)
-            primary_snapshot = snapshot
-            _smc_details = primary_snapshot.get('smc_details') or {}
-            _log_strategy_status(
-                'SMC',
-                'READY' if primary_snapshot.get('ready') else 'WAIT',
-                (
-                    'PRIMARY_CANDIDATE_READY'
-                    if primary_snapshot.get('ready')
-                    else primary_snapshot.get('reason', 'NO_RUNTIME_SNAPSHOT')
-                ),
-                bar_time=primary_snapshot.get('decision_bar_time'),
-                signal=primary_snapshot.get('signal'),
-                details=(
-                    f"grade={primary_snapshot.get('entry_grade', 'NONE')};"
-                    f"bos={_smc_details.get('bos', 'N/A')};"
-                    f"retest={_smc_details.get('retest', 'N/A')};"
-                    f"sweep={_smc_details.get('sweep', 'N/A')};"
-                    f"htf_aligned={_smc_details.get('higher_timeframe_aligned', 'N/A')}"
-                ),
-            )
-            snapshot = _select_strategy_snapshot(SYMBOL, snapshot)
-            if snapshot is not primary_snapshot:
-                print('[STRATEGY_ROUTER] DAILY selected as directional fallback')
-
-            # Management already ran at the top of this cycle
-            # (_run_cycle_position_management, before the weekly-close guard).
-            # Entry evaluation stays blocked when management is degraded, as
-            # before.
-            if not _management_ok:
-                time.sleep(CHECK_INTERVAL)
-                continue
-
-            if not snapshot.get('ready'):
-                _skip_reason = snapshot.get('reason', 'NO_RUNTIME_SNAPSHOT')
-                print(f'V3+++ skipped: {_skip_reason}')
-                time.sleep(CHECK_INTERVAL)
-                continue
-
-            if _MISSED_OPPORTUNITY_AVAILABLE:
                 try:
-                    process_missed_opportunities(SYMBOL)
-                except Exception as _missed_eval_err:
-                    print(f'⚠️ MISSED_OPPORTUNITY_EVAL_ERROR (non-fatal): {_missed_eval_err}')
-
-            if counter % 60 == 0:
-                try:
-                    from analytics.shadow_system_report import persist_shadow_system_report
-                    persist_shadow_system_report()
-                except Exception as _shadow_review_refresh_error:
+                    _run_tsm(SYMBOL)
+                except Exception as _tsm_error:
                     print(
-                        '⚠️ SHADOW_SYSTEM_REVIEW_REFRESH_FAILED (periodic): '
-                        f'{_shadow_review_refresh_error}'
+                        '🛑 TSM_RUNTIME_ERROR | '
+                        f'{type(_tsm_error).__name__}: {_tsm_error}'
                     )
                 try:
-                    from analytics.performance_drift import detect_performance_drift
-                    from analytics.performance_repository import get_all_trades
-                    drift = detect_performance_drift(
-                        [vars(trade) if hasattr(trade, '__dict__') else trade for trade in get_all_trades()]
+                    _run_fer3on_plus4(SYMBOL)
+                except Exception as _plus4_error:
+                    print(
+                        '🛑 FER3ON_PLUS4_RUNTIME_ERROR | '
+                        f'{type(_plus4_error).__name__}: {_plus4_error}'
                     )
-                    from analytics.shadow_context_collector import record_performance_snapshot
-                    record_performance_snapshot(
-                        [vars(trade) if hasattr(trade, '__dict__') else trade for trade in get_all_trades()],
-                        drift_result=drift,
+                try:
+                    _run_fer3on_plus2(SYMBOL)
+                except Exception as _plus2_error:
+                    print(
+                        '🛑 FER3ON_PLUS2_RUNTIME_ERROR | '
+                        f'{type(_plus2_error).__name__}: {_plus2_error}'
                     )
-                    if drift.get('alert_count'):
-                        print(f"⚠️ PERFORMANCE_DRIFT_SHADOW | alerts={drift['alert_count']}")
-                except Exception as _drift_err:
-                    print(f'⚠️ PERFORMANCE_DRIFT_ERROR (non-fatal): {_drift_err}')
 
-            # Proactive opportunity zones are prepared and logged only. They
-            # never replace the live decision or reach the order executor.
-            if counter % max(1, int(PROACTIVE_OPPORTUNITY_SCAN_INTERVAL)) == 0:
-                try:
-                    from core.entry_controller import scan_opportunity_zones, log_entry_plan
-                    if PROACTIVE_OPPORTUNITY_SCAN_ENABLED:
-                        for _zone in scan_opportunity_zones(
-                            symbol=SYMBOL,
-                            rates=snapshot.get('rates'),
-                            atr=snapshot.get('atr'),
-                            structure_analysis=snapshot.get('structure_analysis'),
-                            strategy=snapshot.get('strategy') or 'SMC',
-                        ):
-                            log_entry_plan(_zone)
-                except Exception as _zone_err:
-                    print(f'⚠️ PROACTIVE_OPPORTUNITY_SCAN_ERROR (non-fatal): {_zone_err}')
-            
-            # =====================================================================
-            # 🌑 SHADOW LEARNING ENGINE — استخراج رؤى من الإشارات المرفوضة
-            # =====================================================================
-            if _SHADOW_LEARNING_AVAILABLE and counter % 60 == 0:  # كل 60 دورة
-                try:
-                    shadow_engine = ShadowLearningEngine()
-                    shadow_result = shadow_engine.run()
-                    if shadow_result.get('status') == 'success':
-                        shadow_wr = shadow_result.get('observed_win_rate')
-                        if shadow_wr is not None:
+                snapshot = _build_live_snapshot(SYMBOL)
+                primary_snapshot = snapshot
+                _smc_details = primary_snapshot.get('smc_details') or {}
+                _log_strategy_status(
+                    'SMC',
+                    'READY' if primary_snapshot.get('ready') else 'WAIT',
+                    (
+                        'PRIMARY_CANDIDATE_READY'
+                        if primary_snapshot.get('ready')
+                        else primary_snapshot.get('reason', 'NO_RUNTIME_SNAPSHOT')
+                    ),
+                    bar_time=primary_snapshot.get('decision_bar_time'),
+                    signal=primary_snapshot.get('signal'),
+                    details=(
+                        f"grade={primary_snapshot.get('entry_grade', 'NONE')};"
+                        f"bos={_smc_details.get('bos', 'N/A')};"
+                        f"retest={_smc_details.get('retest', 'N/A')};"
+                        f"sweep={_smc_details.get('sweep', 'N/A')};"
+                        f"htf_aligned={_smc_details.get('higher_timeframe_aligned', 'N/A')}"
+                    ),
+                )
+                snapshot = _select_strategy_snapshot(SYMBOL, snapshot)
+                if snapshot is not primary_snapshot:
+                    print('[STRATEGY_ROUTER] DAILY selected as directional fallback')
+
+                # Management already ran at the top of this cycle
+                # (_run_cycle_position_management, before the weekly-close guard).
+                # Entry evaluation stays blocked when management is degraded, as
+                # before.
+                if not _management_ok:
+                    time.sleep(CHECK_INTERVAL)
+                    continue
+
+                if not snapshot.get('ready'):
+                    _skip_reason = snapshot.get('reason', 'NO_RUNTIME_SNAPSHOT')
+                    print(f'V3+++ skipped: {_skip_reason}')
+                    time.sleep(CHECK_INTERVAL)
+                    continue
+
+                if _MISSED_OPPORTUNITY_AVAILABLE:
+                    try:
+                        process_missed_opportunities(SYMBOL)
+                    except Exception as _missed_eval_err:
+                        print(f'⚠️ MISSED_OPPORTUNITY_EVAL_ERROR (non-fatal): {_missed_eval_err}')
+
+                if counter % 60 == 0:
+                    try:
+                        from analytics.shadow_system_report import persist_shadow_system_report
+                        persist_shadow_system_report()
+                    except Exception as _shadow_review_refresh_error:
+                        print(
+                            '⚠️ SHADOW_SYSTEM_REVIEW_REFRESH_FAILED (periodic): '
+                            f'{_shadow_review_refresh_error}'
+                        )
+                    try:
+                        from analytics.performance_drift import detect_performance_drift
+                        from analytics.performance_repository import get_all_trades
+                        drift = detect_performance_drift(
+                            [vars(trade) if hasattr(trade, '__dict__') else trade for trade in get_all_trades()]
+                        )
+                        from analytics.shadow_context_collector import record_performance_snapshot
+                        record_performance_snapshot(
+                            [vars(trade) if hasattr(trade, '__dict__') else trade for trade in get_all_trades()],
+                            drift_result=drift,
+                        )
+                        if drift.get('alert_count'):
+                            print(f"⚠️ PERFORMANCE_DRIFT_SHADOW | alerts={drift['alert_count']}")
+                    except Exception as _drift_err:
+                        print(f'⚠️ PERFORMANCE_DRIFT_ERROR (non-fatal): {_drift_err}')
+
+                # Proactive opportunity zones are prepared and logged only. They
+                # never replace the live decision or reach the order executor.
+                if counter % max(1, int(PROACTIVE_OPPORTUNITY_SCAN_INTERVAL)) == 0:
+                    try:
+                        from core.entry_controller import scan_opportunity_zones, log_entry_plan
+                        if PROACTIVE_OPPORTUNITY_SCAN_ENABLED:
+                            for _zone in scan_opportunity_zones(
+                                symbol=SYMBOL,
+                                rates=snapshot.get('rates'),
+                                atr=snapshot.get('atr'),
+                                structure_analysis=snapshot.get('structure_analysis'),
+                                strategy=snapshot.get('strategy') or 'SMC',
+                            ):
+                                log_entry_plan(_zone)
+                    except Exception as _zone_err:
+                        print(f'⚠️ PROACTIVE_OPPORTUNITY_SCAN_ERROR (non-fatal): {_zone_err}')
+
+                # =====================================================================
+                # 🌑 SHADOW LEARNING ENGINE — استخراج رؤى من الإشارات المرفوضة
+                # =====================================================================
+                if _SHADOW_LEARNING_AVAILABLE and counter % 60 == 0:  # كل 60 دورة
+                    try:
+                        shadow_engine = ShadowLearningEngine()
+                        shadow_result = shadow_engine.run()
+                        if shadow_result.get('status') == 'success':
+                            shadow_wr = shadow_result.get('observed_win_rate')
+                            if shadow_wr is not None:
+                                print(
+                                    f"🌑 SHADOW_LEARNING | resolved="
+                                    f"{shadow_result.get('signals_analyzed')} rejected signals "
+                                    f"| observed_wr={shadow_wr:.2%}"
+                                )
+                        elif shadow_result.get('status') == 'insufficient_data':
                             print(
-                                f"🌑 SHADOW_LEARNING | resolved="
-                                f"{shadow_result.get('signals_analyzed')} rejected signals "
-                                f"| observed_wr={shadow_wr:.2%}"
+                                f"🌑 SHADOW_LEARNING | waiting for resolved candle outcomes "
+                                f"(unresolved={shadow_result.get('unresolved_signals', 0)})"
                             )
-                    elif shadow_result.get('status') == 'insufficient_data':
-                        print(
-                            f"🌑 SHADOW_LEARNING | waiting for resolved candle outcomes "
-                            f"(unresolved={shadow_result.get('unresolved_signals', 0)})"
-                        )
-                except Exception as e:
-                    print(f"⚠️ SHADOW_LEARNING_ERROR: {e}")
-            
-            # =====================================================================
-            # 🎯 MULTI-DIMENSIONAL REGIME ANALYZER — تحديد السياق والاستراتيجية
-            # =====================================================================
-            recommended_strategy = snapshot.get('strategy', 'SMC')
-            regime_confidence = 0.5
-            regime_params = {}
-            
-            if _MULTI_REGIME_AVAILABLE:
-                try:
-                    _regime_rates = snapshot.get('rates')
-                    regime_analyzer = MultiDimensionalRegimeAnalyzer(
-                        rates_data=_regime_rates if _regime_rates is not None else []
-                    )
-                    regime_context = regime_analyzer.analyze()
-                    recommended_strategy = regime_context.recommended_strategy
-                    regime_confidence = regime_context.strategy_confidence
-                    regime_params = regime_context.suggested_parameters
+                    except Exception as e:
+                        print(f"⚠️ SHADOW_LEARNING_ERROR: {e}")
+
+                # =====================================================================
+                # 🎯 MULTI-DIMENSIONAL REGIME ANALYZER — تحديد السياق والاستراتيجية
+                # =====================================================================
+                recommended_strategy = snapshot.get('strategy', 'SMC')
+                regime_confidence = 0.5
+                regime_params = {}
+
+                if _MULTI_REGIME_AVAILABLE:
                     try:
-                        from analytics.shadow_context_collector import record_regime_observation
-                        record_regime_observation(
-                            symbol=SYMBOL,
-                            primary_regime=regime_context.primary_regime,
-                            recommended_strategy=recommended_strategy,
-                            strategy_confidence=regime_confidence,
-                            observed_strategy=snapshot.get('strategy', 'SMC'),
-                            session=snapshot.get('session', 'UNKNOWN'),
+                        _regime_rates = snapshot.get('rates')
+                        regime_analyzer = MultiDimensionalRegimeAnalyzer(
+                            rates_data=_regime_rates if _regime_rates is not None else []
                         )
-                    except Exception as _regime_log_err:
-                        print(f'⚠️ REGIME_SHADOW_LOG_ERROR (non-fatal): {_regime_log_err}')
+                        regime_context = regime_analyzer.analyze()
+                        recommended_strategy = regime_context.recommended_strategy
+                        regime_confidence = regime_context.strategy_confidence
+                        regime_params = regime_context.suggested_parameters
+                        try:
+                            from analytics.shadow_context_collector import record_regime_observation
+                            record_regime_observation(
+                                symbol=SYMBOL,
+                                primary_regime=regime_context.primary_regime,
+                                recommended_strategy=recommended_strategy,
+                                strategy_confidence=regime_confidence,
+                                observed_strategy=snapshot.get('strategy', 'SMC'),
+                                session=snapshot.get('session', 'UNKNOWN'),
+                            )
+                        except Exception as _regime_log_err:
+                            print(f'⚠️ REGIME_SHADOW_LOG_ERROR (non-fatal): {_regime_log_err}')
 
-                    print(f"🎯 REGIME | {regime_context.primary_regime} "
-                          f"| Strategy: {recommended_strategy} "
-                          f"| Confidence: {regime_confidence:.0%} | OBSERVED")
-                except Exception as e:
-                    print(f"⚠️ MULTI_REGIME_ERROR: {e}")
+                        print(f"🎯 REGIME | {regime_context.primary_regime} "
+                              f"| Strategy: {recommended_strategy} "
+                              f"| Confidence: {regime_confidence:.0%} | OBSERVED")
+                    except Exception as e:
+                        print(f"⚠️ MULTI_REGIME_ERROR: {e}")
 
-            prior_strategy = str(snapshot.get('strategy') or 'SMC').upper()
-            snapshot = _select_strategy_snapshot(
-                SYMBOL,
-                snapshot,
-                recommended_strategy=recommended_strategy,
-                recommendation_confidence=regime_confidence,
-            )
-            if snapshot.get('strategy') == 'DAILY' and prior_strategy != 'DAILY':
-                print('[STRATEGY_ROUTER] DAILY selected by regime recommendation')
-
-            active_strategy = str(snapshot.get('strategy') or 'SMC').upper()
-
-            # [PHASE1E] Convert selected strategy snapshot to SignalSnapshot for tracing/tracking
-            # This is non-breaking: both dict and SignalSnapshot exist in parallel
-            smc_signal_snapshot = None
-            if unified_bridge is not None:
-                try:
-                    smc_signal_snapshot = unified_bridge.from_dict_snapshot(
-                        dict_snapshot=snapshot,
-                        strategy=active_strategy
-                    )
-                    if smc_signal_snapshot:
-                        print(f"[PHASE1E] {active_strategy} | Signal ID: {smc_signal_snapshot.signal_id[:16]}... | "
-                              f"Confidence: {smc_signal_snapshot.confidence}% | "
-                              f"Quality: {smc_signal_snapshot.quality}%")
-                except Exception as _bridge_convert_err:
-                    print(f"⚠️ [PHASE1E] SMC Snapshot conversion warning (non-fatal): {_bridge_convert_err}")
-            
-            # FER3ON PHASE 0.5 (2026-09-01): Resolver cycle
-            # Resolve PENDING records in shadow ledgers against real candles
-            # This populates rejected_win_rate and entry_plan outcomes every cycle
-            try:
-                _run_resolvers_cycle(snapshot)
-            except Exception as e:
-                print(f'⚠️ RESOLVERS_CYCLE_FAILED: {e}')
-
-            # Position state was reconciled at the top of this cycle
-            # (_run_cycle_position_reconcile), before the weekly-close guard.
-            # Entries stay blocked when MT5 position state could not be read,
-            # exactly as before.
-            if not _reconcile_ok:
-                time.sleep(CHECK_INTERVAL)
-                continue
-
-            # V3.5 PHASE-1: ASIA session hard filter — documented 22% WR / 86
-            # trades. Stays off until proven otherwise on real data.
-            _session_now = snapshot.get('session')
-            if _session_now == 'ASIA' and not ASIA_TRADING_ENABLED:
-                print(f'🛑 ASIA_SESSION_BLOCK | trading disabled for this session')
-                time.sleep(CHECK_INTERVAL)
-                continue
-
-            if _session_now == 'OFF_HOURS' and _off_hours_cap_hit():
-                print(f'🛑 OFF_HOURS_CAP_HIT | max={OFF_HOURS_MAX_TRADES}/day')
-                time.sleep(CHECK_INTERVAL)
-                continue
-
-            try:
-                limits = get_loss_limits_status(balance=_account_balance())
-                if limits['daily_used'] >= limits['daily_limit']:
-                    print(f"🛑 DAILY_HALT | used={limits['daily_used']:.2f}% / limit={limits['daily_limit']:.2f}%")
-                    time.sleep(60)
-                    continue
-                if limits['weekly_used'] >= limits['weekly_limit']:
-                    print(f"🛑 WEEKLY_HALT | used={limits['weekly_used']:.2f}% / limit={limits['weekly_limit']:.2f}%")
-                    time.sleep(60)
-                    continue
-            except Exception as limits_err:
-                print(f"🛑 [PHASE2] Loss limits unavailable; blocking entries: {limits_err}")
-                limits = {'daily_used': float('inf'), 'daily_limit': 0.0,
-                          'weekly_used': float('inf'), 'weekly_limit': 0.0}
-                time.sleep(CHECK_INTERVAL)
-                continue
-
-            if maybe_skip_analysis(
-                time.time(),
-                snapshot.get('rates'),
-                snapshot.get('atr'),
-                snapshot.get('market_regime'),
-                snapshot.get('session'),
-                snapshot.get('confidence', {}).get('pct', 0),
-            ):
-                time.sleep(CHECK_INTERVAL)
-                continue
-
-            # PHASE 2 is the canonical runtime authority. It normalizes the
-            # snapshot and performs the same unified decision before sizing or
-            # execution; no second authority call is allowed after execution.
-            authority_result = None
-            if _PHASE2_AUTHORITY_AVAILABLE:
-                try:
-                    phase2_authority = get_unified_authority()
-                    strategy_phase2_result = phase2_authority.decide_for_strategy(
-                        active_strategy, snapshot,
-                        risk_limits_hit=snapshot.get('risk_limits_hit', False),
-                        cooldown_active=_cooldown_active_for(active_strategy),
-                        daily_loss_capped=limits.get('daily_used', 0) >= limits.get('daily_limit', 0),
-                        hour=now.hour,
-                        minute=now.minute,
-                    )
-                    if strategy_phase2_result:
-                        authority_result = strategy_phase2_result
-                        print(f"[PHASE2] {active_strategy} Authority | Decision: {strategy_phase2_result.decision} | Score: {strategy_phase2_result.composite_score:.1f}")
-                except Exception as e:
-                    print(f"⚠️ [PHASE2] SMC authority warning: {e}")
-
-            if authority_result is None:
-                from core.unified_decision import DecisionResult
-                authority_result = DecisionResult(
-                    decision='HARD_BLOCK', composite_score=0.0,
-                    risk_multiplier=0.0, size_mode='NONE',
-                    reasons=['HARD_BLOCK:CANONICAL_AUTHORITY_UNAVAILABLE'],
-                    penalties={'authority_unavailable': 100.0}, bonuses={},
-                    hard_block_reason='CANONICAL_AUTHORITY_UNAVAILABLE',
+                prior_strategy = str(snapshot.get('strategy') or 'SMC').upper()
+                snapshot = _select_strategy_snapshot(
+                    SYMBOL,
+                    snapshot,
+                    recommended_strategy=recommended_strategy,
+                    recommendation_confidence=regime_confidence,
                 )
-            runtime_decision = decision_to_runtime_format(authority_result)
-            print(format_authority_log(authority_result))
-            _log_strategy_status(
-                active_strategy,
-                (
-                    'AUTHORIZED'
-                    if runtime_decision.get('approved')
-                    else 'BLOCKED'
-                ),
-                (
-                    getattr(authority_result, 'decision', None)
-                    or getattr(authority_result, 'hard_block_reason', None)
-                    or 'AUTHORITY_REJECTED'
-                ),
-                bar_time=snapshot.get('decision_bar_time'),
-                signal=snapshot.get('signal'),
-            )
-            
-            _mode_val = runtime_decision.get('mode', 'NONE')
-            _quality_mode = snapshot.get('quality_gate', {}).get('mode', 'N/A')
-            from core.trade_event_ledger import (
-                build_entry_attribution,
-                create_candidate_id,
-                create_snapshot_correlation_id,
-            )
-            _entry_attribution = build_entry_attribution(snapshot, runtime_decision)
-            _candidate_decision_id = create_snapshot_correlation_id(
-                snapshot,
-                symbol=SYMBOL,
-                strategy=active_strategy,
-            )
-            _candidate_id = create_candidate_id(
-                symbol=SYMBOL,
-                strategy=active_strategy,
-                signal=str(snapshot.get('signal') or ''),
-                decision_bar_time=snapshot.get('decision_bar_time'),
-            )
-            print(
-                f'V3-FIXED gate: quality={_quality_mode} '
-                f'authority={_mode_val}'
-            )
+                if snapshot.get('strategy') == 'DAILY' and prior_strategy != 'DAILY':
+                    print('[STRATEGY_ROUTER] DAILY selected by regime recommendation')
 
-            # ═════════════════════════════════════════════════════════════
-            # ARCHITECTURE FIX #3: UNIFIED ALLOCATOR EVALUATION
-            # Evaluate opportunity ONCE for all strategies (SMC + runners).
-            # This prevents runners from trading on weak signals while SMC
-            # waits, or vice versa. All strategies see the same ranking.
-            # ═════════════════════════════════════════════════════════════
-            _central_opp_rank = None
-            _central_risk_multiplier = 1.0
-            if _PHASE5_ALLOCATOR_AVAILABLE:
+                active_strategy = str(snapshot.get('strategy') or 'SMC').upper()
+
+                # [PHASE1E] Convert selected strategy snapshot to SignalSnapshot for tracing/tracking
+                # This is non-breaking: both dict and SignalSnapshot exist in parallel
+                smc_signal_snapshot = None
+                if unified_bridge is not None:
+                    try:
+                        smc_signal_snapshot = unified_bridge.from_dict_snapshot(
+                            dict_snapshot=snapshot,
+                            strategy=active_strategy
+                        )
+                        if smc_signal_snapshot:
+                            print(f"[PHASE1E] {active_strategy} | Signal ID: {smc_signal_snapshot.signal_id[:16]}... | "
+                                  f"Confidence: {smc_signal_snapshot.confidence}% | "
+                                  f"Quality: {smc_signal_snapshot.quality}%")
+                    except Exception as _bridge_convert_err:
+                        print(f"⚠️ [PHASE1E] SMC Snapshot conversion warning (non-fatal): {_bridge_convert_err}")
+
+                # FER3ON PHASE 0.5 (2026-09-01): Resolver cycle
+                # Resolve PENDING records in shadow ledgers against real candles
+                # This populates rejected_win_rate and entry_plan outcomes every cycle
                 try:
-                    from core.opportunity_allocator import rank_opportunity
-                    _conf = snapshot.get('confidence')
-                    _conf_pct = (_conf.get('pct') if isinstance(_conf, dict) else _conf) or 0
-                    _exec_grade = snapshot['execution'].get('grade', 'C')
-                    
-                    _central_opp_rank = rank_opportunity(
-                        quality_score=float(snapshot.get('quality_score', 0) or 0),
-                        confidence_pct=float(_conf_pct or 0),
-                        market_regime=str(snapshot.get('market_regime', 'UNKNOWN') or 'UNKNOWN'),
-                        session=str(snapshot.get('session', 'UNKNOWN') or 'UNKNOWN'),
-                        smc_strength=float(snapshot.get('smc_strength', 0) or 0),
-                        mtf_strength=int(snapshot.get('mtf_strength', 0) or 0),
-                        execution_grade=str(_exec_grade or 'UNKNOWN'),
-                        daily_bias_alignment=bool(snapshot.get('daily_bias_aligned', False)),
-                        candidate_id=_candidate_id or None,
-                        symbol=SYMBOL,
-                        strategy=active_strategy,
-                        direction=str(snapshot.get('signal') or ''),
-                        decision_bar_time=snapshot.get('decision_bar_time'),
+                    _run_resolvers_cycle(snapshot)
+                except Exception as e:
+                    print(f'⚠️ RESOLVERS_CYCLE_FAILED: {e}')
+
+                # Position state was reconciled at the top of this cycle
+                # (_run_cycle_position_reconcile), before the weekly-close guard.
+                # Entries stay blocked when MT5 position state could not be read,
+                # exactly as before.
+                if not _reconcile_ok:
+                    time.sleep(CHECK_INTERVAL)
+                    continue
+
+                # V3.5 PHASE-1: ASIA session hard filter — documented 22% WR / 86
+                # trades. Stays off until proven otherwise on real data.
+                _session_now = snapshot.get('session')
+                if _session_now == 'ASIA' and not ASIA_TRADING_ENABLED:
+                    print(f'🛑 ASIA_SESSION_BLOCK | trading disabled for this session')
+                    time.sleep(CHECK_INTERVAL)
+                    continue
+
+                if _session_now == 'OFF_HOURS' and _off_hours_cap_hit():
+                    print(f'🛑 OFF_HOURS_CAP_HIT | max={OFF_HOURS_MAX_TRADES}/day')
+                    time.sleep(CHECK_INTERVAL)
+                    continue
+
+                try:
+                    limits = get_loss_limits_status(balance=_account_balance())
+                    if limits['daily_used'] >= limits['daily_limit']:
+                        print(f"🛑 DAILY_HALT | used={limits['daily_used']:.2f}% / limit={limits['daily_limit']:.2f}%")
+                        time.sleep(60)
+                        continue
+                    if limits['weekly_used'] >= limits['weekly_limit']:
+                        print(f"🛑 WEEKLY_HALT | used={limits['weekly_used']:.2f}% / limit={limits['weekly_limit']:.2f}%")
+                        time.sleep(60)
+                        continue
+                except Exception as limits_err:
+                    print(f"🛑 [PHASE2] Loss limits unavailable; blocking entries: {limits_err}")
+                    limits = {'daily_used': float('inf'), 'daily_limit': 0.0,
+                              'weekly_used': float('inf'), 'weekly_limit': 0.0}
+                    time.sleep(CHECK_INTERVAL)
+                    continue
+
+                if maybe_skip_analysis(
+                    time.time(),
+                    snapshot.get('rates'),
+                    snapshot.get('atr'),
+                    snapshot.get('market_regime'),
+                    snapshot.get('session'),
+                    snapshot.get('confidence', {}).get('pct', 0),
+                ):
+                    time.sleep(CHECK_INTERVAL)
+                    continue
+
+                # PHASE 2 is the canonical runtime authority. It normalizes the
+                # snapshot and performs the same unified decision before sizing or
+                # execution; no second authority call is allowed after execution.
+                authority_result = None
+                if _PHASE2_AUTHORITY_AVAILABLE:
+                    try:
+                        phase2_authority = get_unified_authority()
+                        strategy_phase2_result = phase2_authority.decide_for_strategy(
+                            active_strategy, snapshot,
+                            risk_limits_hit=snapshot.get('risk_limits_hit', False),
+                            cooldown_active=_cooldown_active_for(active_strategy),
+                            daily_loss_capped=limits.get('daily_used', 0) >= limits.get('daily_limit', 0),
+                            hour=now.hour,
+                            minute=now.minute,
+                        )
+                        if strategy_phase2_result:
+                            authority_result = strategy_phase2_result
+                            print(f"[PHASE2] {active_strategy} Authority | Decision: {strategy_phase2_result.decision} | Score: {strategy_phase2_result.composite_score:.1f}")
+                    except Exception as e:
+                        print(f"⚠️ [PHASE2] SMC authority warning: {e}")
+
+                if authority_result is None:
+                    from core.unified_decision import DecisionResult
+                    authority_result = DecisionResult(
+                        decision='HARD_BLOCK', composite_score=0.0,
+                        risk_multiplier=0.0, size_mode='NONE',
+                        reasons=['HARD_BLOCK:CANONICAL_AUTHORITY_UNAVAILABLE'],
+                        penalties={'authority_unavailable': 100.0}, bonuses={},
+                        hard_block_reason='CANONICAL_AUTHORITY_UNAVAILABLE',
                     )
-                    if _central_opp_rank and not _central_opp_rank.should_reject:
-                        _central_risk_multiplier = _central_opp_rank.risk_adjustment
-                        print(f"[PHASE5-CENTRAL] Opportunity | Grade: {_central_opp_rank.grade} | Score: {_central_opp_rank.score:.0f}")
-                except Exception as _central_alloc_err:
-                    print(f"⚠️ [PHASE5-CENTRAL] Allocator failed (all strategies get baseline): {_central_alloc_err}")
-                    _central_opp_rank = None
+                runtime_decision = decision_to_runtime_format(authority_result)
+                print(format_authority_log(authority_result))
+                _log_strategy_status(
+                    active_strategy,
+                    (
+                        'AUTHORIZED'
+                        if runtime_decision.get('approved')
+                        else 'BLOCKED'
+                    ),
+                    (
+                        getattr(authority_result, 'decision', None)
+                        or getattr(authority_result, 'hard_block_reason', None)
+                        or 'AUTHORITY_REJECTED'
+                    ),
+                    bar_time=snapshot.get('decision_bar_time'),
+                    signal=snapshot.get('signal'),
+                )
 
-            # =================================================================
-            # FAIE — Phase-2 spec §5: Shadow-Logging Call Site
-            # OPTIONAL, LOGGING-ONLY — see docs/FAIE/PHASE_2_SPECIFICATION.md §5.
-            # Runs ChiefDecisionOfficer on the SAME DecisionContext already
-            # built for decide_trade() above and appends the advisory
-            # Decision to data/faie/shadow_log.jsonl. Zero effect on
-            # runtime_decision, snapshot, or any core state — never raises
-            # (log_faie_shadow_decision swallows every failure internally),
-            # and is entirely gated behind FAIE_SHADOW_LOGGING_ENABLED
-            # (enabled by default).
-            # =================================================================
-            if _FAIE_SHADOW_AVAILABLE and _candidate_id:
-                try:
-                    _faie_logged = _log_faie_shadow_decision(
-                        snapshot['decision_context'],
-                        candidate_id=_candidate_id or None,
-                        real_decision_summary={
-                            'decision': getattr(authority_result, 'decision', None),
-                            'composite_score': getattr(authority_result, 'composite_score', None),
-                            'risk_multiplier': getattr(authority_result, 'risk_multiplier', None),
-                            'size_mode': getattr(authority_result, 'size_mode', None),
-                        },
-                    )
-                    if not _faie_logged:
-                        print("[FAIE] Shadow decision was not persisted (non-fatal)")
-                except Exception as _faie_shadow_err:
-                    # Defense in depth: log_faie_shadow_decision already
-                    # catches everything internally and returns False on
-                    # failure rather than raising, but this call site stays
-                    # wrapped too so a future change to that contract can
-                    # never take down the real decision loop.
-                    print(f"[FAIE] Shadow logging cycle error (non-fatal): {_faie_shadow_err}")
+                _mode_val = runtime_decision.get('mode', 'NONE')
+                _quality_mode = snapshot.get('quality_gate', {}).get('mode', 'N/A')
+                from core.trade_event_ledger import (
+                    build_entry_attribution,
+                    create_candidate_id,
+                    create_snapshot_correlation_id,
+                )
+                _entry_attribution = build_entry_attribution(snapshot, runtime_decision)
+                _candidate_decision_id = create_snapshot_correlation_id(
+                    snapshot,
+                    symbol=SYMBOL,
+                    strategy=active_strategy,
+                )
+                _candidate_id = create_candidate_id(
+                    symbol=SYMBOL,
+                    strategy=active_strategy,
+                    signal=str(snapshot.get('signal') or ''),
+                    decision_bar_time=snapshot.get('decision_bar_time'),
+                )
+                print(
+                    f'V3-FIXED gate: quality={_quality_mode} '
+                    f'authority={_mode_val}'
+                )
 
-            # =================================================================
-            # FER3ON PHASE 1 — REJECTED_SHADOW counterfactual sidecar.
-            # LOGGING ONLY: logs rejected signals for later outcome resolution.
-            # Never reads back into the decision; module itself swallows all
-            # errors, and this guard is a second belt.
-            # =================================================================
-            try:
-                # Phase 2 — Entry Controller advisory plan (log-only until
-                # PHASE2_ENTRY_CONTROLLER_LIVE_ENABLED is switched on for Demo).
-                try:
-                    from core.entry_controller import plan_entry, log_entry_plan
-                    _ep_sig = str(snapshot.get('signal', 'NONE') or 'NONE').upper()
-                    if _ep_sig in ('BUY', 'SELL') and _candidate_id:
-                        _ep = plan_entry(
-                            signal_id=_candidate_id or None,
+                # ═════════════════════════════════════════════════════════════
+                # ARCHITECTURE FIX #3: UNIFIED ALLOCATOR EVALUATION
+                # Evaluate opportunity ONCE for all strategies (SMC + runners).
+                # This prevents runners from trading on weak signals while SMC
+                # waits, or vice versa. All strategies see the same ranking.
+                # ═════════════════════════════════════════════════════════════
+                _central_opp_rank = None
+                _central_risk_multiplier = 1.0
+                if _PHASE5_ALLOCATOR_AVAILABLE:
+                    try:
+                        from core.opportunity_allocator import rank_opportunity
+                        _conf = snapshot.get('confidence')
+                        _conf_pct = (_conf.get('pct') if isinstance(_conf, dict) else _conf) or 0
+                        _exec_grade = snapshot['execution'].get('grade', 'C')
+
+                        _central_opp_rank = rank_opportunity(
+                            quality_score=float(snapshot.get('quality_score', 0) or 0),
+                            confidence_pct=float(_conf_pct or 0),
+                            market_regime=str(snapshot.get('market_regime', 'UNKNOWN') or 'UNKNOWN'),
+                            session=str(snapshot.get('session', 'UNKNOWN') or 'UNKNOWN'),
+                            smc_strength=float(snapshot.get('smc_strength', 0) or 0),
+                            mtf_strength=int(snapshot.get('mtf_strength', 0) or 0),
+                            execution_grade=str(_exec_grade or 'UNKNOWN'),
+                            daily_bias_alignment=bool(snapshot.get('daily_bias_aligned', False)),
                             candidate_id=_candidate_id or None,
-                            decision_bar_time=snapshot.get('decision_bar_time'),
                             symbol=SYMBOL,
-                            direction=_ep_sig,
-                            signal_price=float(snapshot.get('entry_price', 0) or 0),
-                            atr=float(snapshot.get('atr', 0) or 0),
-                            baseline_sl_dist=float(snapshot.get('sl_dist', 0) or 0),
-                            baseline_tp_dist=float(snapshot.get('tp_dist', 0) or 0),
-                            structure_analysis=snapshot.get('structure_analysis'),
-                            strategy=snapshot.get('strategy') or 'SMC',
+                            strategy=active_strategy,
+                            direction=str(snapshot.get('signal') or ''),
+                            decision_bar_time=snapshot.get('decision_bar_time'),
                         )
-                        log_entry_plan(_ep)
-                except Exception:
-                    pass
+                        if _central_opp_rank and not _central_opp_rank.should_reject:
+                            _central_risk_multiplier = _central_opp_rank.risk_adjustment
+                            print(f"[PHASE5-CENTRAL] Opportunity | Grade: {_central_opp_rank.grade} | Score: {_central_opp_rank.score:.0f}")
+                    except Exception as _central_alloc_err:
+                        print(f"⚠️ [PHASE5-CENTRAL] Allocator failed (all strategies get baseline): {_central_alloc_err}")
+                        _central_opp_rank = None
 
-                # FER3ON AUDIT FIX 2026-09-01: Log ONLY true rejections, not sizing tiers.
-                # Previous bug: recorded EXECUTE_FULL/EXECUTE_REDUCED as "rejected".
-                # Now: log only when verdict == REJECT, and capture which gate rejected.
-                from analytics.shadow_counterfactual import log_rejected_shadow
-                _cf_verdict = str(runtime_decision.get('verdict', ''))
-                _cf_mode = str(_mode_val or '').upper()
-                
-                # Log rejected signal (true rejection, not sizing tier reduction)
-                if _cf_verdict == 'REJECT' or 'HARD_BLOCK' in str(runtime_decision.get('hard_block_reason', '')):
-                    _cf_conf = snapshot.get('confidence')
-                    _cf_gate = snapshot.get('quality_gate')
-                    _cf_ctx = snapshot.get('decision_context')
-                    _cf_quality_mode = _cf_gate.get('mode', 'UNKNOWN') if isinstance(_cf_gate, dict) else 'UNKNOWN'
-                    
-                    # Determine which gate stage rejected the signal
-                    _cf_gate_stage = 'UNKNOWN'
-                    if _cf_quality_mode == 'REJECT':
-                        _cf_gate_stage = 'quality_gate'
-                    elif not runtime_decision.get('approved', True):
-                        _cf_gate_stage = 'authority'  # Portfolio risk authority
-                    elif snapshot.get('reason') == 'NEWS_HIGH_IMPACT':
-                        _cf_gate_stage = 'news_filter'
-                    elif 'BLOCK' in str(runtime_decision.get('reason', '')):
-                        _cf_gate_stage = 'hard_block'
-                    
-                    # Capture the ACTUAL rejection reason
-                    _cf_rejection_reason = (
-                        runtime_decision.get('hard_block_reason')
-                        or runtime_decision.get('reason')
-                        or _cf_quality_mode
-                        or 'UNKNOWN'
-                    )
-                    
-                    _shadow_signal_id = _candidate_id
-                    if not _shadow_signal_id:
-                        print(
-                            '[SHADOW] Rejected signal not logged: closed decision-bar '
-                            'timestamp is unavailable'
-                        )
-                        _shadow_logged = False
-                    else:
-                        _shadow_logged = log_rejected_shadow({
-                            'signal_id': _shadow_signal_id,
-                            'candidate_id': _candidate_id,
-                            'decision_id': _candidate_decision_id or None,
-                            'symbol': SYMBOL,
-                            'direction': snapshot.get('signal', 'NONE'),
-                            'signal_time': datetime.now(timezone.utc).isoformat(),
-                            'decision_bar_time': snapshot.get('decision_bar_time'),
-                            'entry_price': float(snapshot.get('entry_price', 0) or 0),
-                            'sl_dist': float(snapshot.get('sl_dist', 0) or 0),
-                            'tp_dist': float(snapshot.get('tp_dist', 0) or 0),
-                            'atr': float(snapshot.get('atr', 0) or 0),
-                            'regime': snapshot.get('market_regime', 'UNKNOWN'),
-                            'session': snapshot.get('session', 'UNKNOWN'),
-                            'strategy': getattr(_cf_ctx, 'strategy', None) or snapshot.get('strategy') or 'SMC',
-                            'confidence': _cf_conf.get('pct') if isinstance(_cf_conf, dict) else _cf_conf,
-                            'quality_score': snapshot.get('quality_score', 0),
-                            'reject_reason': _cf_rejection_reason,
-                            'gate_stage': _cf_gate_stage,
-                            'quality_gate_mode': _cf_quality_mode,
-                            'verdict': _cf_verdict,
-                            'entry_reason': _entry_attribution['entry_reason'],
-                            'entry_conditions': _entry_attribution['entry_conditions'],
-                            'entry_evidence': _entry_attribution['entry_evidence'],
-                            'sltp_mode': 'ATR_PROFILE',
-                            'config_revision': 'recovery_atr_v1',
-                            'tp1_rr': float(MULTI_TP_PROFILE.get(
-                                str(getattr(_cf_ctx, 'strategy', None) or snapshot.get('strategy') or 'SMC').upper(),
-                                MULTI_TP_PROFILE.get('SMC', {}),
-                            ).get('tp1_rr', 0.0) or 0.0),
-                            'tp1_pct': float(MULTI_TP_PROFILE.get(
-                                str(getattr(_cf_ctx, 'strategy', None) or snapshot.get('strategy') or 'SMC').upper(),
-                                MULTI_TP_PROFILE.get('SMC', {}),
-                            ).get('tp1_pct', 0.0) or 0.0),
-                            'breakeven_buffer_atr': float(BREAKEVEN_BUFFER_ATR),
-                            'risk_per_trade_percent': float(RISK_PER_TRADE_PERCENT),
-                            'max_lot': float(MAX_LOT),
-                        })
-                    if not _shadow_logged:
-                        print(
-                            '[REJECTED_SHADOW] record was not persisted '
-                            f'for signal={_shadow_signal_id}'
-                        )
-            except Exception as _rejected_shadow_error:
-                print(f'⚠️ REJECTED_SHADOW_LOG_FAILED: {_rejected_shadow_error}')
-
-            # =================================================================
-            # FER3ON PHASE 4+5 — DECISION LEDGER + OPPORTUNITY ALLOCATOR.
-            # ADVISORY/LOGGING ONLY sidecar. Both modules swallow every error
-            # internally (same contract as shadow_counterfactual); these two
-            # try/except guards are the second belt. LIVE flags default False
-            # in settings: nothing here can touch the real decision path.
-            # =================================================================
-            try:
-                from core.decision_ledger import log_decision as _dl_log
-                _dl_conf = snapshot.get('confidence')
-                _dl_log({
-                    'signal_id': f"hb-{datetime.now(timezone.utc).isoformat()}",
-                    'symbol': SYMBOL,
-                    'direction': snapshot.get('signal', 'NONE'),
-                    'strategy': snapshot.get('strategy') or 'SMC',
-                    'regime': snapshot.get('market_regime', 'UNKNOWN'),
-                    'session': snapshot.get('session', 'UNKNOWN'),
-                    'stage': 'AUTHORITY',
-                    'decision': str(_mode_val or 'UNKNOWN'),
-                    'reason': str(_mode_val or 'UNKNOWN'),
-                    'confidence': _dl_conf.get('pct') if isinstance(_dl_conf, dict) else _dl_conf,
-                    'quality_score': snapshot.get('quality_score', 0),
-                    'entry_reason': _entry_attribution['entry_reason'],
-                    'entry_conditions': _entry_attribution['entry_conditions'],
-                    'entry_evidence': _entry_attribution['entry_evidence'],
-                    'mode': 'LIVE',
-                })
-            except Exception:
-                pass
-            try:
-                from core.opportunity_allocator import evaluate_opportunity as _oa_eval
-                _oa_conf = snapshot.get('confidence')
-                _oa_conf_pct = (_oa_conf.get('pct') if isinstance(_oa_conf, dict) else _oa_conf) or 0
-                
-                # حساب المقاييس الحقيقية من البيانات بدل القيم الوهمية
-                _exec_quality = calculate_execution_quality_score()
-                _regime_fit = calculate_regime_fit_score(
-                    snapshot.get('strategy') or 'SMC',
-                    snapshot.get('market_regime', 'UNKNOWN')
-                )
-                
-                _oa_eval({
-                    'signal_id': f"hb-{datetime.now(timezone.utc).isoformat()}",
-                    'strategy': snapshot.get('strategy') or 'SMC',
-                    'session': snapshot.get('session', 'UNKNOWN'),
-                    'regime': snapshot.get('market_regime', 'UNKNOWN'),
-                    'edge': float(_oa_conf_pct) / 100.0,
-                    'probability': float(_oa_conf_pct) / 100.0,
-                    'market_space': float(snapshot.get('quality_score', 0) or 0) / 100.0,
-                    'execution_quality': _exec_quality,
-                    'regime_fit': _regime_fit,
-                }, daily_pnl=0.0, consecutive_losses=0, regime_clear=True)
-            except Exception:
-                pass
-
-            # =================================================================
-            # PHASE 3 — INSTITUTIONAL SHADOW ARCHITECTURE
-            # Runs as a fully independent sidecar after core decision.
-            # Does NOT modify runtime_decision, snapshot, or any core state.
-            # Any error here is caught and logged — never affects trading.
-            # =================================================================
-            if _PHASE3_AVAILABLE and _candidate_id:
-                try:
-                    _p3_open_trades = []
+                # =================================================================
+                # FAIE — Phase-2 spec §5: Shadow-Logging Call Site
+                # OPTIONAL, LOGGING-ONLY — see docs/FAIE/PHASE_2_SPECIFICATION.md §5.
+                # Runs ChiefDecisionOfficer on the SAME DecisionContext already
+                # built for decide_trade() above and appends the advisory
+                # Decision to data/faie/shadow_log.jsonl. Zero effect on
+                # runtime_decision, snapshot, or any core state — never raises
+                # (log_faie_shadow_decision swallows every failure internally),
+                # and is entirely gated behind FAIE_SHADOW_LOGGING_ENABLED
+                # (enabled by default).
+                # =================================================================
+                if _FAIE_SHADOW_AVAILABLE and _candidate_id:
                     try:
-                        from core.portfolio_risk_authority import get_portfolio_state
-                        _p3_open_trades = list(get_portfolio_state().open_trades or [])
+                        _faie_logged = _log_faie_shadow_decision(
+                            snapshot['decision_context'],
+                            candidate_id=_candidate_id or None,
+                            real_decision_summary={
+                                'decision': getattr(authority_result, 'decision', None),
+                                'composite_score': getattr(authority_result, 'composite_score', None),
+                                'risk_multiplier': getattr(authority_result, 'risk_multiplier', None),
+                                'size_mode': getattr(authority_result, 'size_mode', None),
+                            },
+                        )
+                        if not _faie_logged:
+                            print("[FAIE] Shadow decision was not persisted (non-fatal)")
+                    except Exception as _faie_shadow_err:
+                        # Defense in depth: log_faie_shadow_decision already
+                        # catches everything internally and returns False on
+                        # failure rather than raising, but this call site stays
+                        # wrapped too so a future change to that contract can
+                        # never take down the real decision loop.
+                        print(f"[FAIE] Shadow logging cycle error (non-fatal): {_faie_shadow_err}")
+
+                # =================================================================
+                # FER3ON PHASE 1 — REJECTED_SHADOW counterfactual sidecar.
+                # LOGGING ONLY: logs rejected signals for later outcome resolution.
+                # Never reads back into the decision; module itself swallows all
+                # errors, and this guard is a second belt.
+                # =================================================================
+                try:
+                    # Phase 2 — Entry Controller advisory plan (log-only until
+                    # PHASE2_ENTRY_CONTROLLER_LIVE_ENABLED is switched on for Demo).
+                    try:
+                        from core.entry_controller import plan_entry, log_entry_plan
+                        _ep_sig = str(snapshot.get('signal', 'NONE') or 'NONE').upper()
+                        if _ep_sig in ('BUY', 'SELL') and _candidate_id:
+                            _ep = plan_entry(
+                                signal_id=_candidate_id or None,
+                                candidate_id=_candidate_id or None,
+                                decision_bar_time=snapshot.get('decision_bar_time'),
+                                symbol=SYMBOL,
+                                direction=_ep_sig,
+                                signal_price=float(snapshot.get('entry_price', 0) or 0),
+                                atr=float(snapshot.get('atr', 0) or 0),
+                                baseline_sl_dist=float(snapshot.get('sl_dist', 0) or 0),
+                                baseline_tp_dist=float(snapshot.get('tp_dist', 0) or 0),
+                                structure_analysis=snapshot.get('structure_analysis'),
+                                strategy=snapshot.get('strategy') or 'SMC',
+                            )
+                            log_entry_plan(_ep)
                     except Exception:
                         pass
 
-                    _p3_input = Phase3Input(
-                        candidate_id=_candidate_id or "",
-                        strategy=snapshot.get('decision_context', {}).strategy
-                            if hasattr(snapshot.get('decision_context', {}), 'strategy')
-                            else snapshot.get('strategy', 'SMC'),
-                        signal=snapshot.get('decision_context', {}).signal
-                            if hasattr(snapshot.get('decision_context', {}), 'signal')
-                            else snapshot.get('signal', 'NONE'),
-                        symbol=SYMBOL,
-                        quality_score=float(snapshot.get('quality_score', 0) or 0),
-                        confidence_pct=float(
-                            snapshot.get('confidence', {}).get('pct', 50) or 50
-                        ),
-                        composite_score=float(
-                            snapshot.get('decision_context', {}).get('composite_score', 50)
-                            if isinstance(snapshot.get('decision_context', {}), dict)
-                            else getattr(snapshot.get('decision_context', {}), 'composite_score', 50)
-                            or 50
-                        ),
-                        actual_decision=str(_mode_val or 'UNKNOWN'),
-                        open_trades=_p3_open_trades,
-                        account_balance=float(_account_balance() or 1000),
-                        equity=float(_account_balance() or 1000),
-                        session=str(snapshot.get('session', 'UNKNOWN') or 'UNKNOWN'),
-                        market_regime=str(snapshot.get('market_regime', 'UNKNOWN') or 'UNKNOWN'),
-                        ml_score=float(
-                            snapshot.get('ml', {}).get('score', 50)
-                            if isinstance(snapshot.get('ml'), dict)
-                            else 50
-                        ),
-                        gold_macro_factors=None,  # سيُضاف لاحقاً من data feed
+                    # FER3ON AUDIT FIX 2026-09-01: Log ONLY true rejections, not sizing tiers.
+                    # Previous bug: recorded EXECUTE_FULL/EXECUTE_REDUCED as "rejected".
+                    # Now: log only when verdict == REJECT, and capture which gate rejected.
+                    from analytics.shadow_counterfactual import log_rejected_shadow
+                    _cf_verdict = str(runtime_decision.get('verdict', ''))
+                    _cf_mode = str(_mode_val or '').upper()
+
+                    # Log rejected signal (true rejection, not sizing tier reduction)
+                    if _cf_verdict == 'REJECT' or 'HARD_BLOCK' in str(runtime_decision.get('hard_block_reason', '')):
+                        _cf_conf = snapshot.get('confidence')
+                        _cf_gate = snapshot.get('quality_gate')
+                        _cf_ctx = snapshot.get('decision_context')
+                        _cf_quality_mode = _cf_gate.get('mode', 'UNKNOWN') if isinstance(_cf_gate, dict) else 'UNKNOWN'
+
+                        # Determine which gate stage rejected the signal
+                        _cf_gate_stage = 'UNKNOWN'
+                        if _cf_quality_mode == 'REJECT':
+                            _cf_gate_stage = 'quality_gate'
+                        elif not runtime_decision.get('approved', True):
+                            _cf_gate_stage = 'authority'  # Portfolio risk authority
+                        elif snapshot.get('reason') == 'NEWS_HIGH_IMPACT':
+                            _cf_gate_stage = 'news_filter'
+                        elif 'BLOCK' in str(runtime_decision.get('reason', '')):
+                            _cf_gate_stage = 'hard_block'
+
+                        # Capture the ACTUAL rejection reason
+                        _cf_rejection_reason = (
+                            runtime_decision.get('hard_block_reason')
+                            or runtime_decision.get('reason')
+                            or _cf_quality_mode
+                            or 'UNKNOWN'
+                        )
+
+                        _shadow_signal_id = _candidate_id
+                        if not _shadow_signal_id:
+                            print(
+                                '[SHADOW] Rejected signal not logged: closed decision-bar '
+                                'timestamp is unavailable'
+                            )
+                            _shadow_logged = False
+                        else:
+                            _shadow_logged = log_rejected_shadow({
+                                'signal_id': _shadow_signal_id,
+                                'candidate_id': _candidate_id,
+                                'decision_id': _candidate_decision_id or None,
+                                'symbol': SYMBOL,
+                                'direction': snapshot.get('signal', 'NONE'),
+                                'signal_time': datetime.now(timezone.utc).isoformat(),
+                                'decision_bar_time': snapshot.get('decision_bar_time'),
+                                'entry_price': float(snapshot.get('entry_price', 0) or 0),
+                                'sl_dist': float(snapshot.get('sl_dist', 0) or 0),
+                                'tp_dist': float(snapshot.get('tp_dist', 0) or 0),
+                                'atr': float(snapshot.get('atr', 0) or 0),
+                                'regime': snapshot.get('market_regime', 'UNKNOWN'),
+                                'session': snapshot.get('session', 'UNKNOWN'),
+                                'strategy': getattr(_cf_ctx, 'strategy', None) or snapshot.get('strategy') or 'SMC',
+                                'confidence': _cf_conf.get('pct') if isinstance(_cf_conf, dict) else _cf_conf,
+                                'quality_score': snapshot.get('quality_score', 0),
+                                'reject_reason': _cf_rejection_reason,
+                                'gate_stage': _cf_gate_stage,
+                                'quality_gate_mode': _cf_quality_mode,
+                                'verdict': _cf_verdict,
+                                'entry_reason': _entry_attribution['entry_reason'],
+                                'entry_conditions': _entry_attribution['entry_conditions'],
+                                'entry_evidence': _entry_attribution['entry_evidence'],
+                                'sltp_mode': 'ATR_PROFILE',
+                                'config_revision': 'recovery_atr_v1',
+                                'tp1_rr': float(MULTI_TP_PROFILE.get(
+                                    str(getattr(_cf_ctx, 'strategy', None) or snapshot.get('strategy') or 'SMC').upper(),
+                                    MULTI_TP_PROFILE.get('SMC', {}),
+                                ).get('tp1_rr', 0.0) or 0.0),
+                                'tp1_pct': float(MULTI_TP_PROFILE.get(
+                                    str(getattr(_cf_ctx, 'strategy', None) or snapshot.get('strategy') or 'SMC').upper(),
+                                    MULTI_TP_PROFILE.get('SMC', {}),
+                                ).get('tp1_pct', 0.0) or 0.0),
+                                'breakeven_buffer_atr': float(BREAKEVEN_BUFFER_ATR),
+                                'risk_per_trade_percent': float(RISK_PER_TRADE_PERCENT),
+                                'max_lot': float(MAX_LOT),
+                            })
+                        if not _shadow_logged:
+                            print(
+                                '[REJECTED_SHADOW] record was not persisted '
+                                f'for signal={_shadow_signal_id}'
+                            )
+                except Exception as _rejected_shadow_error:
+                    print(f'⚠️ REJECTED_SHADOW_LOG_FAILED: {_rejected_shadow_error}')
+
+                # =================================================================
+                # FER3ON PHASE 4+5 — DECISION LEDGER + OPPORTUNITY ALLOCATOR.
+                # ADVISORY/LOGGING ONLY sidecar. Both modules swallow every error
+                # internally (same contract as shadow_counterfactual); these two
+                # try/except guards are the second belt. LIVE flags default False
+                # in settings: nothing here can touch the real decision path.
+                # =================================================================
+                try:
+                    from core.decision_ledger import log_decision as _dl_log
+                    _dl_conf = snapshot.get('confidence')
+                    _dl_log({
+                        'signal_id': f"hb-{datetime.now(timezone.utc).isoformat()}",
+                        'symbol': SYMBOL,
+                        'direction': snapshot.get('signal', 'NONE'),
+                        'strategy': snapshot.get('strategy') or 'SMC',
+                        'regime': snapshot.get('market_regime', 'UNKNOWN'),
+                        'session': snapshot.get('session', 'UNKNOWN'),
+                        'stage': 'AUTHORITY',
+                        'decision': str(_mode_val or 'UNKNOWN'),
+                        'reason': str(_mode_val or 'UNKNOWN'),
+                        'confidence': _dl_conf.get('pct') if isinstance(_dl_conf, dict) else _dl_conf,
+                        'quality_score': snapshot.get('quality_score', 0),
+                        'entry_reason': _entry_attribution['entry_reason'],
+                        'entry_conditions': _entry_attribution['entry_conditions'],
+                        'entry_evidence': _entry_attribution['entry_evidence'],
+                        'mode': 'LIVE',
+                    })
+                except Exception:
+                    pass
+                try:
+                    from core.opportunity_allocator import evaluate_opportunity as _oa_eval
+                    _oa_conf = snapshot.get('confidence')
+                    _oa_conf_pct = (_oa_conf.get('pct') if isinstance(_oa_conf, dict) else _oa_conf) or 0
+
+                    # حساب المقاييس الحقيقية من البيانات بدل القيم الوهمية
+                    _exec_quality = calculate_execution_quality_score()
+                    _regime_fit = calculate_regime_fit_score(
+                        snapshot.get('strategy') or 'SMC',
+                        snapshot.get('market_regime', 'UNKNOWN')
                     )
-                    _p3_out = run_phase3_shadow(_p3_input)
-                    _last_phase3_shadow_decision = _p3_out.final_brain_decision
-                    _last_phase3_ml_timestamp = _p3_input.timestamp
 
-                except Exception as _p3_err:
-                    print(f"[PHASE3] Shadow cycle error (non-fatal): {_p3_err}")
-            # =================================================================
-            # END PHASE 3 SHADOW
-            # =================================================================
+                    _oa_eval({
+                        'signal_id': f"hb-{datetime.now(timezone.utc).isoformat()}",
+                        'strategy': snapshot.get('strategy') or 'SMC',
+                        'session': snapshot.get('session', 'UNKNOWN'),
+                        'regime': snapshot.get('market_regime', 'UNKNOWN'),
+                        'edge': float(_oa_conf_pct) / 100.0,
+                        'probability': float(_oa_conf_pct) / 100.0,
+                        'market_space': float(snapshot.get('quality_score', 0) or 0) / 100.0,
+                        'execution_quality': _exec_quality,
+                        'regime_fit': _regime_fit,
+                    }, daily_pnl=0.0, consecutive_losses=0, regime_clear=True)
+                except Exception:
+                    pass
 
-            # =================================================================
-            # V3.0.1-SLTP-FIXED: LOSS-PAUSE GUARD
-            # بعد خسارتين متتاليتين → انتظر إشارة CHoCH/BOS جديدة
-            # =================================================================
-            # Closed deals were synced at the top of this cycle
-            # (_run_cycle_close_sync, before the weekly-close guard), so
-            # `history_sync` already holds this cycle's closes and the
-            # loss-pause counter is current. Entries stay blocked when that
-            # sync failed, exactly as before.
-            if history_sync.get('error'):
-                time.sleep(CHECK_INTERVAL)
-                continue
+                # =================================================================
+                # PHASE 3 — INSTITUTIONAL SHADOW ARCHITECTURE
+                # Runs as a fully independent sidecar after core decision.
+                # Does NOT modify runtime_decision, snapshot, or any core state.
+                # Any error here is caught and logged — never affects trading.
+                # =================================================================
+                if _PHASE3_AVAILABLE and _candidate_id:
+                    try:
+                        _p3_open_trades = []
+                        try:
+                            from core.portfolio_risk_authority import get_portfolio_state
+                            _p3_open_trades = list(get_portfolio_state().open_trades or [])
+                        except Exception:
+                            pass
 
-            loss_pause = evaluate_loss_pause(
-                snapshot_or_symbol=snapshot,
-                market_regime=snapshot.get('market_regime'),
-                now=now,
-            )
-            if not loss_pause.get('trading_allowed', True):
-                print(
-                    f'V3-FIXED blocked: LOSS_PAUSE_GUARD active — '
-                    f'{loss_pause.get("reason", "")}'
+                        _p3_input = Phase3Input(
+                            candidate_id=_candidate_id or "",
+                            strategy=snapshot.get('decision_context', {}).strategy
+                                if hasattr(snapshot.get('decision_context', {}), 'strategy')
+                                else snapshot.get('strategy', 'SMC'),
+                            signal=snapshot.get('decision_context', {}).signal
+                                if hasattr(snapshot.get('decision_context', {}), 'signal')
+                                else snapshot.get('signal', 'NONE'),
+                            symbol=SYMBOL,
+                            quality_score=float(snapshot.get('quality_score', 0) or 0),
+                            confidence_pct=float(
+                                snapshot.get('confidence', {}).get('pct', 50) or 50
+                            ),
+                            composite_score=float(
+                                snapshot.get('decision_context', {}).get('composite_score', 50)
+                                if isinstance(snapshot.get('decision_context', {}), dict)
+                                else getattr(snapshot.get('decision_context', {}), 'composite_score', 50)
+                                or 50
+                            ),
+                            actual_decision=str(_mode_val or 'UNKNOWN'),
+                            open_trades=_p3_open_trades,
+                            account_balance=float(_account_balance() or 1000),
+                            equity=float(_account_balance() or 1000),
+                            session=str(snapshot.get('session', 'UNKNOWN') or 'UNKNOWN'),
+                            market_regime=str(snapshot.get('market_regime', 'UNKNOWN') or 'UNKNOWN'),
+                            ml_score=float(
+                                snapshot.get('ml', {}).get('score', 50)
+                                if isinstance(snapshot.get('ml'), dict)
+                                else 50
+                            ),
+                            gold_macro_factors=None,  # سيُضاف لاحقاً من data feed
+                        )
+                        _p3_out = run_phase3_shadow(_p3_input)
+                        _last_phase3_shadow_decision = _p3_out.final_brain_decision
+                        _last_phase3_ml_timestamp = _p3_input.timestamp
+
+                    except Exception as _p3_err:
+                        print(f"[PHASE3] Shadow cycle error (non-fatal): {_p3_err}")
+                # =================================================================
+                # END PHASE 3 SHADOW
+                # =================================================================
+
+                # =================================================================
+                # V3.0.1-SLTP-FIXED: LOSS-PAUSE GUARD
+                # بعد خسارتين متتاليتين → انتظر إشارة CHoCH/BOS جديدة
+                # =================================================================
+                # Closed deals were synced at the top of this cycle
+                # (_run_cycle_close_sync, before the weekly-close guard), so
+                # `history_sync` already holds this cycle's closes and the
+                # loss-pause counter is current. Entries stay blocked when that
+                # sync failed, exactly as before.
+                if history_sync.get('error'):
+                    _alert(
+                        'entry_block', 'CLOSE_SYNC_BLOCK',
+                        '🛑 الدخول متوقف: مش قادر أتأكد من إغلاق الصفقات على MT5',
+                    )
+                    time.sleep(CHECK_INTERVAL)
+                    continue
+
+                loss_pause = evaluate_loss_pause(
+                    snapshot_or_symbol=snapshot,
+                    market_regime=snapshot.get('market_regime'),
+                    now=now,
                 )
-                # skip rest of cycle, but still run post-sync, watchdog, etc.
-                regime = snapshot.get('market_regime')
+                if not loss_pause.get('trading_allowed', True):
+                    print(
+                        f'V3-FIXED blocked: LOSS_PAUSE_GUARD active — '
+                        f'{loss_pause.get("reason", "")}'
+                    )
+                    _alert(
+                        'entry_block',
+                        f'LOSS_PAUSE:{loss_pause.get("reason", "")}',
+                        '⏸️ الدخول متوقف مؤقتًا بعد خسائر: '
+                        f'{loss_pause.get("reason", "")}',
+                    )
+                    # skip rest of cycle, but still run post-sync, watchdog, etc.
+                    regime = snapshot.get('market_regime')
+                    try:
+                        update_certification_progress()
+                    except Exception:
+                        pass
+                    try:
+                        metrics_pair = analyze_trades()
+                        metrics = metrics_pair[1] if isinstance(metrics_pair, tuple) else {}
+                        write_daily_performance_report(metrics=metrics)
+                    except Exception:
+                        pass
+                    loss_pause_status = get_loss_pause_status()
+                    telegram_status = check_telegram_health()
+                    run_watchdog_cycle(
+                        mt5_available=MT5_AVAILABLE,
+                        memory_available=True,
+                        telegram_available=telegram_status["available"],
+                        cpu_ok=True,
+                        db_ok=True,
+                        production_ready=_system_startup_ready,
+                        signal_quality=int(snapshot.get('quality_score', 0)),
+                        process_alive=True,
+                        cpu_percent=0.0,
+                        disk_ok=True,
+                        loop_frozen=False,
+                        feed_ok=snapshot.get('tick') is not None,
+                        ram_ok=True,
+                        ram_percent=0.0,
+                        rss_mb=0.0,
+                        rss_growth_mb=0.0,
+                        ai_memory_healthy=True,
+                        ai_memory_rows=0,
+                        db_latency_ms=0.0,
+                        telegram_latency_ms=telegram_status["latency_ms"] or 0.0,
+                        loop_latency_sec=time.time() - loop_start,
+                        historical_degradation=1 if loss_pause_status.get('pause_active') else 0,
+                    )
+                    time.sleep(CHECK_INTERVAL)
+                    continue
+
+                # Reconcile before evaluating the primary strategy so position
+                # state is fresh for risk checks.
+                if MT5_AVAILABLE and mt5 is not None:
+                    try:
+                        _live_positions_pre_runners = mt5.positions_get(symbol=SYMBOL)
+                        if _live_positions_pre_runners is not None:
+                            _reconcile_result_pre = reconcile_with_live_positions(_live_positions_pre_runners)
+                            _removed_pre = _reconcile_result_pre.get('removed', 0)
+                            _imported_pre = _reconcile_result_pre.get('imported', 0)
+                            if _removed_pre or _imported_pre:
+                                print(f'🔧 PRE-RUNNER RECONCILE | removed={_removed_pre} imported={_imported_pre}')
+                    except Exception as exc:
+                        print(f'⚠️ pre-runner reconciliation (non-fatal): {exc}')
+
+                # ─────────────────────────────────────────────────────────────
+                # FER3ON ARCHITECTURE FIX #1: SNAPSHOT FRESHNESS
+                # Before SMC execution, rebuild snapshot to ensure prices, ATR,
+                # and market structure reflect current market state (not 5+ sec old).
+                # The primary strategy gets fresh data before execution.
+                # ─────────────────────────────────────────────────────────────
+                if runtime_decision.get('approved'):
+                    try:
+                        snapshot_fresh = _build_live_snapshot(
+                            SYMBOL,
+                            strategy=active_strategy,
+                        )
+                        if (
+                            snapshot_fresh
+                            and snapshot_fresh.get('ready') is True
+                            and snapshot_fresh.get('signal') == snapshot.get('signal')
+                            and snapshot_fresh.get('strategy') == active_strategy
+                            and isinstance(snapshot_fresh.get('quality_gate'), dict)
+                            and isinstance(snapshot_fresh.get('execution'), dict)
+                        ):
+                            snapshot = snapshot_fresh
+                            print(f'[FRESHNESS] Snapshot refreshed | Price: {snapshot.get("entry_price", 0):.2f} | ATR: {snapshot.get("atr", 0):.2f}')
+                        elif snapshot_fresh:
+                            print('[FRESHNESS] Signal, strategy, or fields changed; retaining authority-reviewed snapshot')
+                    except Exception as _snapshot_refresh_err:
+                        print(f'⚠️ [FRESHNESS] Snapshot refresh failed (using stale): {_snapshot_refresh_err}')
+
+                lot = 0  # Initialize lot before use
+                if runtime_decision.get('approved'):
+                    # ─────────────────────────────────────────────────────────
+                    # SIZE-TIER RESOLUTION — authority gates EXECUTION,
+                    # quality and execution grade determine LOT SIZE TIER.
+                    #
+                    # Rule:  authority  → sole arbiter of whether to execute
+                    #        quality    → sets the lot-size tier (FULL/REDUCED/MICRO)
+                    #        execution  → further refines lot via exec_grade in
+                    #                     calculate_smart_lot (unchanged)
+                    #
+                    # When authority says FULL but quality says EXECUTE_REDUCED,
+                    # we execute at REDUCED — not FULL, not blocked.
+                    # When execution grade is REJECT, we fall back to MICRO tier
+                    # but still execute (authority approved; exec_grade passed
+                    # through to calculate_smart_lot which will apply its own
+                    # multiplier — it does NOT zero out lot for REJECT grade).
+                    # ─────────────────────────────────────────────────────────
+                    _TIER_RANK = {'MICRO': 0, 'REDUCED': 1, 'FULL': 2}
+                    _QUALITY_TIER_MAP = {
+                        'STRICT_PASS':     'FULL',
+                        'EXECUTE_FULL':    'FULL',
+                        'ADAPTIVE_PASS':   'REDUCED',
+                        'EXECUTE_REDUCED': 'REDUCED',
+                        'EXECUTE_MICRO':   'MICRO',
+                        'REJECT':          'MICRO',   # authority overrides; minimum tier
+                    }
+                    _auth_mode = runtime_decision.get('mode', 'MICRO')
+                    _qual_raw  = snapshot['quality_gate'].get('mode', 'REJECT')
+                    _qual_mode = _QUALITY_TIER_MAP.get(_qual_raw, 'MICRO')
+                    # Take the most conservative (smallest rank) of the two
+                    _effective_mode = (
+                        _auth_mode
+                        if _TIER_RANK.get(_auth_mode, 0) <= _TIER_RANK.get(_qual_mode, 0)
+                        else _qual_mode
+                    )
+                    _smc_confirmed = bool(snapshot.get('smc_confirmed', False))
+                    _smc_grade = str(snapshot.get('entry_grade', 'NONE') or 'NONE').upper()
+                    _candle = snapshot.get('candle') or {}
+                    _candle_gate = _candle.get('gate_v3') or {}
+                    _two_candle_confirmation = bool(
+                        _candle_gate.get('m5_aligned')
+                        and _candle_gate.get('m15_aligned')
+                    )
+                    strategy_confirmation = (
+                        _smc_confirmed and bool(_candle.get('confirmed'))
+                        if active_strategy == 'DAILY'
+                        else _smc_confirmed and _two_candle_confirmation
+                    )
+                    if not strategy_confirmation:
+                        _effective_mode = 'REDUCED'
+                    if _smc_grade == 'NONE':
+                        _effective_mode = 'MICRO'
+                    _exec_grade_used = snapshot['execution'].get('grade', 'C')
+                    _exec_approved   = snapshot['execution'].get('approved', False)
+                    print(
+                        f'V3-FIXED sizing: auth={_auth_mode} | qual={_qual_raw}→{_qual_mode} '
+                        f'| effective={_effective_mode} '
+                        f'| strategy={active_strategy} confirmed={strategy_confirmation} '
+                        f'| exec_grade={_exec_grade_used} exec_approved={_exec_approved}'
+                    )
+
+                    # =============================================================
+                    # PHASE 5 — OPPORTUNITY ALLOCATOR INTEGRATION (already evaluated centrally)
+                    # Use the pre-computed _central_opp_rank from before runners were invoked.
+                    # This ensures SMC uses the same ranking as other strategies.
+                    # =============================================================
+                    _opp_rank = _central_opp_rank
+                    _risk_multiplier_from_allocator = 1.0
+
+                    if _PHASE5_ALLOCATOR_AVAILABLE and _opp_rank is not None:
+                        print(f"[PHASE5-SMC] Using central ranking | Grade: {_opp_rank.grade} | Score: {_opp_rank.score:.0f}")
+                        _risk_multiplier_from_allocator = effective_risk_adjustment(
+                            _opp_rank,
+                            live_enabled=PHASE5_OPPORTUNITY_ALLOCATOR_LIVE_ENABLED,
+                        )
+
+                        if _opp_rank.should_reject:
+                            if PHASE5_OPPORTUNITY_ALLOCATOR_LIVE_ENABLED:
+                                print(f"[PHASE5] ALLOCATOR_REJECT | {_opp_rank.reasoning}")
+                                print('FINAL_DECISION: REJECTED_BY_ALLOCATOR')
+                                time.sleep(CHECK_INTERVAL)
+                                continue
+                            print(
+                                f"[PHASE5] ADVISORY_WEAK | {_opp_rank.reasoning}"
+                                " | live sizing unchanged"
+                            )
+                        else:
+                            if PHASE5_OPPORTUNITY_ALLOCATOR_LIVE_ENABLED:
+                                print(f"[PHASE5] Applying sizing: risk_mult={_risk_multiplier_from_allocator:.2f}")
+                            else:
+                                print("[PHASE5] ADVISORY_ONLY | live sizing unchanged")
+
+                    # This remains the nominal sizing input; the final stop-loss
+                    # risk is independently capped against the live 10% limit.
+                    _auth_risk_mult = float(runtime_decision.get('risk_multiplier', 0.5) or 0.5)
+                    _combined_risk_mult = _auth_risk_mult * _risk_multiplier_from_allocator
+                    risk_percent = round(max(
+                        MIN_EFFECTIVE_RISK_PERCENT,
+                        min(MAX_RISK_TOTAL, RISK_PER_TRADE_PERCENT * _combined_risk_mult)
+                    ), 3)
+
+                    # =========================================================
+                    # POSITION CHECK & AUTHORITY GATE
+                    # =========================================================
+                    positions = mt5.positions_get(symbol=SYMBOL) if MT5_AVAILABLE else None
+
+                    # FER3ON FINAL [SAFETY-1]: positions_get() returned None means MT5 state is unknown.
+                    # This is not "safe to proceed" — it's "data unavailable, must not trade".
+                    # Fail-closed: treat None/False as a hard block, never assume zero positions.
+                    if MT5_AVAILABLE and positions is None:
+                        print(f'🛑 POSITION_CHECK_FAILED | MT5 state unknown, blocking trade (fail-closed)')
+                        time.sleep(CHECK_INTERVAL)
+                        continue
+
+                    same_direction_count = 0
+                    if positions:
+                        signal_type = snapshot['signal']
+                        for pos in positions:
+                            if (
+                                signal_type == "BUY"
+                                and pos.type == mt5.POSITION_TYPE_BUY
+                            ):
+                                same_direction_count += 1
+                            elif (
+                                signal_type == "SELL"
+                                and pos.type == mt5.POSITION_TYPE_SELL
+                            ):
+                                same_direction_count += 1
+
+                        if same_direction_count >= MAX_SAME_DIRECTION_POSITIONS:
+                            print(
+                                f"🚫 MAX SAME DIRECTION REACHED ({same_direction_count}/{MAX_SAME_DIRECTION_POSITIONS})"
+                            )
+                            time.sleep(CHECK_INTERVAL)
+                            continue
+
+                    # =========================================================
+                    # V3.5 PHASE-1 FIX: Portfolio Risk Authority gate.
+                    # evaluate_risk() MUST be called BEFORE calculate_smart_lot()
+                    # to ensure final_risk_percent is used for lot sizing.
+                    # Previously this was called AFTER lot sizing, which meant
+                    # lot could exceed what the authority actually approved.
+                    # =========================================================
+                    # Keep the in-memory authority synchronized with the broker
+                    # balance before it evaluates any risk limits. The snapshot
+                    # may have been built earlier in the heartbeat, and the
+                    # account can change after a closed trade.
+                    current_live_balance = _live_account_balance()
+                    if current_live_balance is None:
+                        print('🛑 ACCOUNT_BALANCE_CHECK_FAILED | MT5 balance unavailable, blocking trade (fail-closed)')
+                        time.sleep(CHECK_INTERVAL)
+                        continue
+                    snapshot['balance'] = current_live_balance
+                    sync_portfolio_equity(current_live_balance)
+
+                    risk_decision = evaluate_risk(
+                        strategy=active_strategy,
+                        direction=snapshot['signal'],
+                        requested_risk_percent=risk_percent,
+                        candidate_meta={'symbol': SYMBOL},
+                        ml_advice_boost=0.0,
+                        ml_advice_enabled=False,
+                    )
+                    try:
+                        from analytics.authority_impact import record_risk_decision
+                        record_risk_decision(
+                            strategy=active_strategy, direction=snapshot['signal'],
+                            requested_risk_percent=risk_percent, decision=risk_decision,
+                        )
+                    except Exception as _impact_log_err:
+                        print(f'⚠️ AUTHORITY_IMPACT_LOG_FAILED (non-fatal): {_impact_log_err}')
+                    if not risk_decision.approved:
+                        print(f"🛑 PORTFOLIO_RISK_BLOCK | {risk_decision.rejection_reason} | {risk_decision.notes}")
+                        time.sleep(CHECK_INTERVAL)
+                        continue
+
+                    # FER3ON FINAL [EXPOSURE-4]: Authority computes final_risk_percent based on
+                    # position limits, daily/weekly loss caps, and other portfolio constraints.
+                    # Use this computed value instead of the nominal risk_percent that was
+                    # requested before the authority's constraints were applied.
+                    # This ensures lot sizing is consistent with what the authority actually approved.
+                    final_risk_for_sizing = float(risk_decision.final_risk_percent or risk_percent)
+                    if final_risk_for_sizing != risk_percent:
+                        print(f'🔧 RISK_ADJUSTED | requested={risk_percent:.3f}% → approved={final_risk_for_sizing:.3f}% by authority')
+                        risk_percent = final_risk_for_sizing
+
+                    # ═════════════════════════════════════════════════════════════
+                    # ARCHITECTURE FIX #5: CONSISTENCY VALIDATION
+                    # The broker balance was synchronized immediately before the
+                    # authority gate. Keep this check as a diagnostic guard only;
+                    # never replace a fresh broker value with stale in-memory data.
+                    # ═════════════════════════════════════════════════════════════
+                    try:
+                        from core.portfolio_risk_authority import get_portfolio_state
+                        _portfolio = get_portfolio_state()
+                        _snapshot_balance = float(snapshot.get('balance', 0) or 0)
+                        _authority_balance = float(_portfolio.current_equity or 0)
+
+                        if abs(_snapshot_balance - _authority_balance) > 1.0:  # Tolerance: $1
+                            print(f'⚠️ [CONSISTENCY] Balance mismatch | snapshot=${_snapshot_balance:.2f} != authority=${_authority_balance:.2f}')
+                            print(f'   Broker balance retained as ground truth; authority will resync next cycle')
+                    except Exception as _consistency_err:
+                        print(f'⚠️ [CONSISTENCY] Check failed (non-fatal): {_consistency_err}')
+
+                    # NOW calculate lot using the authority-approved risk_percent
+                    lot, raw_lot, lot_adjustments = calculate_smart_lot(
+                        balance=snapshot['balance'],
+                        risk_percent=risk_percent,
+                        sl_dist=snapshot['sl_dist'],
+                        symbol=SYMBOL,
+                        quality_score=snapshot['quality_score'],
+                        session=snapshot['session'],
+                        recovery_mode=False,
+                        exec_grade=_exec_grade_used,
+                        ai_score=snapshot['ml'].get('ml_score', 50),
+                        brain_score=snapshot['brain'].get('master_score', 50),
+                        session_score=snapshot['decision_context'].context_score,
+                        aggression_mode='SMART',
+                        strategy=active_strategy,
+                        market_regime=snapshot['market_regime'],
+                        size_mode=_effective_mode,
+                        structural_stop=(
+                            (snapshot.get('adaptive_sltp') or {}).get(
+                                'selected_stop_source'
+                            ) == 'structure'
+                        ),
+                    )
+                    print(f'POSITION SIZING | raw_lot={raw_lot} final_lot={lot} adjustments={lot_adjustments}')
+                    if lot > MAX_LOT:
+                        lot = MAX_LOT
+                        print(f'🛡 LOT_CAPPED | to MAX_LOT={MAX_LOT}')
+
+                    if _cooldown_active_for(active_strategy):
+                        print(f"🛑 COOLDOWN_BLOCK | {active_strategy} | {TRADE_COOLDOWN}s window")
+                        time.sleep(CHECK_INTERVAL)
+                        continue
+
+                    if lot > 0 and MT5_AVAILABLE and SHADOW_ONLY_RUNTIME:
+                        _virtual_id = _candidate_id
+                        try:
+                            from analytics.shadow_counterfactual import log_virtual_shadow
+                            if _virtual_id and _virtual_id not in _virtual_shadow_seen:
+                                _virtual_logged = log_virtual_shadow({
+                                    'signal_id': _virtual_id,
+                                    'candidate_id': _candidate_id,
+                                    'symbol': SYMBOL,
+                                    'direction': snapshot.get('signal', 'NONE'),
+                                    'signal_time': datetime.now(timezone.utc).isoformat(),
+                                    'entry_price': float(snapshot.get('entry_price', current_price) or current_price),
+                                    'sl_dist': float(snapshot.get('sl_dist', 0) or 0),
+                                    'tp_dist': float(snapshot.get('tp_dist', 0) or 0),
+                                    'atr': float(snapshot.get('atr', 0) or 0),
+                                    'regime': snapshot.get('market_regime', 'UNKNOWN'),
+                                    'session': snapshot.get('session', 'UNKNOWN'),
+                                    'strategy': active_strategy,
+                                    'confidence': (snapshot.get('confidence') or {}).get('pct', 0) if isinstance(snapshot.get('confidence'), dict) else snapshot.get('confidence', 0),
+                                    'quality_score': snapshot.get('quality_score', 0),
+                                    'config_revision': 'recovery_atr_v1',
+                                    'sltp_mode': 'ATR_PROFILE',
+                                    'virtual_reason': 'SHADOW_ONLY_RUNTIME',
+                                })
+                                if _virtual_logged:
+                                    _virtual_shadow_seen.add(_virtual_id)
+                                    _virtual_shadow_failed.discard(_virtual_id)
+                                elif _virtual_id not in _virtual_shadow_failed:
+                                    print(f'⚠️ VIRTUAL_SHADOW_LOG_ERROR: record was not persisted for signal {_virtual_id}; will retry')
+                                    _virtual_shadow_failed.add(_virtual_id)
+                        except Exception as _virtual_shadow_err:
+                            if _virtual_id not in _virtual_shadow_failed:
+                                print(f'⚠️ VIRTUAL_SHADOW_LOG_ERROR: {_virtual_shadow_err}; will retry signal {_virtual_id}')
+                                _virtual_shadow_failed.add(_virtual_id)
+
+                    if lot > 0 and MT5_AVAILABLE and not SHADOW_ONLY_RUNTIME:
+
+                        from core.sl_tp_finalizer import is_structural_stop
+
+                        request = _build_order_request(
+                            snapshot['signal'],
+                            lot,
+                            snapshot['sl_dist'],
+                            snapshot['tp_dist'],
+                            atr=snapshot.get('atr', 0.0),
+                            strategy=active_strategy,
+                            tick=snapshot.get('tick'),
+                            structural_stop=is_structural_stop(
+                                snapshot.get('adaptive_sltp')
+                            ),
+                            market_regime=snapshot.get('market_regime'),
+                            confidence=snapshot.get('confidence', 1.0),
+                            limit_price=(
+                                snapshot.get('entry_price')
+                                if active_strategy == 'SMC' else None
+                            ),
+                        )
+                        if request.get('valid') is False:
+                            print(
+                                '🛑 ORDER_BUILD_BLOCKED | '
+                                f"{request.get('reason', 'INVALID_REQUEST')}"
+                            )
+                            time.sleep(CHECK_INTERVAL)
+                            continue
+                        if active_strategy == 'SMC':
+                            final_rr = _finalized_reward_risk(
+                                request.get('price'),
+                                request.get('sl'),
+                                request.get('tp'),
+                            )
+                            if final_rr < MIN_RR_RATIO:
+                                print(
+                                    '🛑 ORDER_BUILD_BLOCKED | '
+                                    f'FINALIZED_RR_BELOW_MINIMUM '
+                                    f'rr={final_rr:.3f} minimum={MIN_RR_RATIO:.3f}'
+                                )
+                                time.sleep(CHECK_INTERVAL)
+                                continue
+
+                        _snap_structure = snapshot.get('structure') or {}
+                        _snap_structure_analysis = snapshot.get('structure_analysis') or {}
+                        _snap_liquidity = snapshot.get('liquidity') or {}
+                        _liq_bias = _snap_liquidity.get('bias')
+                        _liq_map_dir = 'UP' if _liq_bias == 'BUY' else 'DOWN' if _liq_bias == 'SELL' else 'NEUTRAL'
+                        from core.trade_event_ledger import (
+                            append_trade_event,
+                            create_trade_correlation_id,
+                        )
+                        _stop_diagnostics = snapshot.get('adaptive_sltp') or {}
+                        _stop_anchor = _stop_diagnostics.get('selected_stop_anchor') or {}
+                        _decision_id = create_trade_correlation_id(
+                            symbol=SYMBOL,
+                            strategy=active_strategy,
+                            signal=snapshot['signal'],
+                            decision_bar_time=snapshot.get('decision_bar_time'),
+                            entry_price=request.get('price'),
+                            stop_loss=request.get('sl'),
+                            take_profit=request.get('tp'),
+                        )
+                        _entry_attribution = build_entry_attribution(
+                            snapshot, runtime_decision
+                        )
+                        append_trade_event(
+                            'DECISION',
+                            _decision_id,
+                            candidate_id=_candidate_id or None,
+                            symbol=SYMBOL,
+                            strategy=active_strategy,
+                            signal=snapshot['signal'],
+                            decision_bar_time=snapshot.get('decision_bar_time'),
+                            atr=float(snapshot.get('atr', 0) or 0),
+                            entry_price=request.get('price'),
+                            stop_loss=request.get('sl'),
+                            take_profit=request.get('tp'),
+                            stop_source=_stop_diagnostics.get('selected_stop_source'),
+                            stop_anchor=_stop_anchor,
+                            stop_selection_reason=_stop_diagnostics.get('stop_selection_reason'),
+                            stop_timeframe=_stop_diagnostics.get('stop_timeframe'),
+                            stop_reason=_stop_diagnostics.get('stop_reason'),
+                            stop_buffer=_stop_diagnostics.get('structure_buffer'),
+                            entry_reason=_entry_attribution['entry_reason'],
+                            entry_conditions=_entry_attribution['entry_conditions'],
+                            entry_evidence=_entry_attribution['entry_evidence'],
+                        )
+
+                        result = execute_trade(
+                            request=request,
+                            strategy=active_strategy,
+                            signal=snapshot['signal'],
+                            lot=lot,
+                            sl_dist=snapshot['sl_dist'],
+                            tp_dist=snapshot['tp_dist'],
+                            rr_ratio=snapshot['execution'].get('rr_ratio', 0),
+                            risk_percent=risk_percent,
+                            exec_grade=_exec_grade_used,
+                            final_brain={'final_score': snapshot['brain'].get('master_score', 50)},
+                            quality_score=snapshot['quality_score'],
+                            confidence=snapshot['confidence'],
+                            market_regime=snapshot['market_regime'],
+                            atr=snapshot['atr'],
+                            session=snapshot['session'],
+                            magic=DAILY_MAGIC if active_strategy == 'DAILY' else SMC_MAGIC,
+                            tp_tiers=snapshot.get('tp_tiers'),
+                            choch_state=_snap_structure.get('structure', 'UNKNOWN'),
+                            choch_strength=_snap_structure_analysis.get('choch_strength', 'WEAK'),
+                            liq_map_score=_snap_liquidity.get('score', 0),
+                            liq_map_dir=_liq_map_dir,
+                            mtf_strength=snapshot.get('mtf_strength', 0),
+                            mtf_structural=1 if _snap_structure.get('mtf_aligned') else 0,
+                            size_mode=_effective_mode,
+                            decision_id=_decision_id,
+                            stop_diagnostics=_stop_diagnostics,
+                            entry_reason=_entry_attribution['entry_reason'],
+                            entry_conditions=_entry_attribution['entry_conditions'],
+                            entry_evidence=_entry_attribution['entry_evidence'],
+                        )
+                        # Shape-agnostic read of the two fields this block branches
+                        # on: execute_trade returns the MT5 result object for a
+                        # market fill and the pending-order dict for a limit order.
+                        _result_retcode = (
+                            result.get('retcode')
+                            if isinstance(result, dict)
+                            else getattr(result, 'retcode', None)
+                        )
+                        _result_order = (
+                            result.get('order')
+                            if isinstance(result, dict)
+                            else getattr(result, 'order', None)
+                        )
+                        append_trade_event(
+                            'DECISION_EXECUTION_RESULT',
+                            _decision_id,
+                            retcode=_result_retcode,
+                            comment=(
+                                result.get('comment')
+                                if isinstance(result, dict)
+                                else getattr(result, 'comment', None)
+                            ),
+                            order_ticket=_result_order,
+                            deal_ticket=(
+                                result.get('deal')
+                                if isinstance(result, dict)
+                                else getattr(result, 'deal', None)
+                            ),
+                            fill_price=(
+                                result.get('price')
+                                if isinstance(result, dict)
+                                else getattr(result, 'price', None)
+                            ),
+                            fill_volume=(
+                                result.get('volume')
+                                if isinstance(result, dict)
+                                else getattr(result, 'volume', None)
+                            ),
+                        )
+
+                        if (
+                            request.get('action') == mt5.TRADE_ACTION_PENDING
+                            and _result_retcode == mt5.TRADE_RETCODE_PLACED
+                        ):
+                            print(
+                                '⏳ SMC LIMIT ORDER PLACED | '
+                                f"ticket={_result_order} entry={request['price']} "
+                                f"expires={request['expiration']}"
+                            )
+                        elif result is not None and getattr(result, "retcode", None) == mt5.TRADE_RETCODE_DONE:
+                            filled_lot = get_filled_volume(result, request.get('volume', lot))
+                            print(f'✅ TRADE OPENED | ticket={result.order} lot={filled_lot}')
+                            _register_trade_opened(active_strategy)
+                            _log_strategy_status(
+                                active_strategy,
+                                'OPENED',
+                                'ORDER_FILLED',
+                                bar_time=snapshot.get('decision_bar_time'),
+                                signal=snapshot.get('signal'),
+                            )
+                            if snapshot.get('session') == 'OFF_HOURS':
+                                _register_off_hours_trade()
+
+                            # =================================================================
+                            # SMART COUNTER-TRADING ADVISORY [FER3ON-FIX-2026-09-02]
+                            # After opening primary trade, evaluate if a counter position
+                            # would be beneficial based on strong signal bias.
+                            # This is ADVISORY ONLY — logged but not auto-executed to avoid
+                            # increasing exposure during high-bias periods.
+                            # =================================================================
+                            if _SMART_COUNTER_AVAILABLE:
+                                try:
+                                    _counter_pos = get_counter_position(
+                                        original_signal=snapshot['signal'],
+                                        original_lot=filled_lot,
+                                        original_sl=snapshot['sl_dist'],
+                                        original_tp=snapshot['tp_dist'],
+                                    )
+                                    if _counter_pos and _counter_pos.get('enabled'):
+                                        print(
+                                            f'[SMART-COUNTER-ADVISORY] | Signal: {_counter_pos["counter_signal"]} | '
+                                            f'Lot: {_counter_pos["counter_lot"]} | '
+                                            f'Confidence: {_counter_pos["confidence"]} | '
+                                            f'{_counter_pos["reasoning"]}'
+                                        )
+                                        # تسجيل الاستشارة (للتحليل اللاحق)
+                                        # لكن لا تنفذ تلقائياً الآن (التنفيذ اختياري يدوي)
+                                        log_counter_trade(snapshot['signal'], _counter_pos)
+                                except Exception as _counter_trading_err:
+                                    print(f"⚠️ [SMART-COUNTER] Advisory calculation failed (non-fatal): {_counter_trading_err}")
+
+                            try:
+                                _entry_price_val = float(getattr(result, 'price', 0) or 0)
+                                _sl_price_val = float(request.get('sl', 0) or 0)
+                                _realized_risk_pct = compute_realized_risk_percent(
+                                    lot=filled_lot,
+                                    entry_price=_entry_price_val,
+                                    sl_price=_sl_price_val,
+                                    balance=_account_balance(),
+                                )
+                                record_trade_open(
+                                    ticket=int(result.order),
+                                    strategy=active_strategy,
+                                    direction=snapshot['signal'],
+                                    lot=filled_lot,
+                                    # FER3ON FINAL [EXPOSURE-1]: record the ACTUAL
+                                    # realized risk (from final lot + SL), not the
+                                    # nominal pre-sizing risk_percent — see
+                                    # FER3ON_FINAL_CHANGELOG.md [EXPOSURE-1].
+                                    risk_percent=_realized_risk_pct,
+                                    entry_price=_entry_price_val,
+                                    sl=_sl_price_val,
+                                    tp=float(request.get('tp', 0) or 0),
+                                    symbol=SYMBOL,
+                                    meta={'quality_score': snapshot['quality_score'], 'session': snapshot.get('session')},
+                                )
+                            except Exception as exc:
+                                print(f'⚠️ record_trade_open failed: {exc}')
+                        else:
+                            _skip_comment = None
+                            _skip_retcode = None
+                            if isinstance(result, dict):
+                                _skip_comment = result.get("comment")
+                                _skip_retcode = result.get("retcode")
+                            else:
+                                _skip_comment = getattr(result, "comment", None)
+                                _skip_retcode = getattr(result, "retcode", None)
+                            print(
+                                f"V3-FIXED execution skipped | reason={_skip_comment or 'UNKNOWN'}"
+                                f" retcode={_skip_retcode}"
+                            )
+                    else:
+                        # lot=0 (sizing computed zero) or MT5 not available — not a policy block.
+                        print(
+                            f'V3-FIXED skip: lot={lot:.3f} MT5_AVAILABLE={MT5_AVAILABLE}'
+                            f' | effective_mode={_effective_mode} exec_grade={_exec_grade_used}'
+                        )
+                else:
+                    # Authority rejected — the sole legitimate block path.
+                    _block_reason = (
+                        runtime_decision.get('hard_block_reason')
+                        or runtime_decision.get('reason')
+                        or 'AUTHORITY_REJECTED'
+                    )
+                    print(f'V3-FIXED blocked: AUTHORITY | {_block_reason}')
+
                 try:
-                    update_certification_progress()
-                except Exception:
-                    pass
-                try:
-                    metrics_pair = analyze_trades()
-                    metrics = metrics_pair[1] if isinstance(metrics_pair, tuple) else {}
+                    certification = update_certification_progress()
+                    analytics_result = analyze_trades()
+                    metrics = analytics_result[1] if isinstance(analytics_result, tuple) else {}
                     write_daily_performance_report(metrics=metrics)
-                except Exception:
-                    pass
-                loss_pause_status = get_loss_pause_status()
+                except Exception as exc:
+                    print(f'Post-cycle sync warning: {exc}')
+                    history_sync = {}
+                    certification = {}
+
+                # =================================================================
+                # PHASE 3 — Notify trade close (updates STRATEGY_DNA, FINAL_BRAIN)
+                # =================================================================
+                if _PHASE3_AVAILABLE:
+                    for closed_event in history_sync.get('close_events', []):
+                        try:
+                            _phase3_notify_trade_closed(
+                                ticket=int(closed_event.get('ticket') or 0),
+                                strategy=str(closed_event.get('strategy') or 'UNKNOWN'),
+                                session=str(snapshot.get('session', 'UNKNOWN') or 'UNKNOWN'),
+                                regime=str(snapshot.get('market_regime', 'UNKNOWN') or 'UNKNOWN'),
+                                was_winner=closed_event.get('result') == 'WIN',
+                                profit=float(closed_event.get('profit') or 0.0),
+                                shadow_final_brain_decision=_last_phase3_shadow_decision,
+                                ml_prediction_timestamp=_last_phase3_ml_timestamp,
+                            )
+                        except Exception as _p3_close_err:
+                            print(f"[PHASE3] Trade close notify error (non-fatal): {_p3_close_err}")
+                # =================================================================
+                # END PHASE 3 TRADE CLOSE
+                # =================================================================
+
+                quota = get_quota_state()
+                ai_memory_rows = int(certification.get('closed_trade_count', 0) or 0)
+
+                # =================================================================
+                # SMART COUNTER-TRADING SUMMARY [FER3ON-FIX-2026-09-02]
+                # Log periodic counter-trading stats for monitoring
+                # =================================================================
+                if _SMART_COUNTER_AVAILABLE and counter % 100 == 0:  # Every 100 cycles
+                    try:
+                        _ct_summary = get_counter_trading_summary()
+                        if _ct_summary.get('total_counter_trades', 0) > 0:
+                            print(
+                                f"[SMART-COUNTER] Summary | "
+                                f"Total: {_ct_summary['total_counter_trades']} | "
+                                f"Wins: {_ct_summary['wins']} | "
+                                f"SR: {_ct_summary['success_rate']}% | "
+                                f"Avg Conf: {_ct_summary['avg_confidence']}"
+                            )
+                    except Exception as _ct_summary_err:
+                        print(f"⚠️ [SMART-COUNTER] Summary calculation failed: {_ct_summary_err}")
+
                 telegram_status = check_telegram_health()
                 run_watchdog_cycle(
                     mt5_available=MT5_AVAILABLE,
@@ -5031,7 +5797,7 @@ def main():
                     cpu_ok=True,
                     db_ok=True,
                     production_ready=_system_startup_ready,
-                    signal_quality=int(snapshot.get('quality_score', 0)),
+                    signal_quality=int(snapshot['quality_score']),
                     process_alive=True,
                     cpu_percent=0.0,
                     disk_ok=True,
@@ -5042,674 +5808,17 @@ def main():
                     rss_mb=0.0,
                     rss_growth_mb=0.0,
                     ai_memory_healthy=True,
-                    ai_memory_rows=0,
+                    ai_memory_rows=ai_memory_rows,
                     db_latency_ms=0.0,
                     telegram_latency_ms=telegram_status["latency_ms"] or 0.0,
                     loop_latency_sec=time.time() - loop_start,
-                    historical_degradation=1 if loss_pause_status.get('pause_active') else 0,
+                    historical_degradation=0 if quota.get('remaining_total', 0) > 0 else 1,
                 )
+                _alert('entry_block', '')
+            except Exception as _cycle_exc:
+                _handle_cycle_exception(_cycle_exc, counter)
                 time.sleep(CHECK_INTERVAL)
                 continue
-
-            # Reconcile before evaluating the primary strategy so position
-            # state is fresh for risk checks.
-            if MT5_AVAILABLE and mt5 is not None:
-                try:
-                    _live_positions_pre_runners = mt5.positions_get(symbol=SYMBOL)
-                    if _live_positions_pre_runners is not None:
-                        _reconcile_result_pre = reconcile_with_live_positions(_live_positions_pre_runners)
-                        _removed_pre = _reconcile_result_pre.get('removed', 0)
-                        _imported_pre = _reconcile_result_pre.get('imported', 0)
-                        if _removed_pre or _imported_pre:
-                            print(f'🔧 PRE-RUNNER RECONCILE | removed={_removed_pre} imported={_imported_pre}')
-                except Exception as exc:
-                    print(f'⚠️ pre-runner reconciliation (non-fatal): {exc}')
-            
-            # ─────────────────────────────────────────────────────────────
-            # FER3ON ARCHITECTURE FIX #1: SNAPSHOT FRESHNESS
-            # Before SMC execution, rebuild snapshot to ensure prices, ATR,
-            # and market structure reflect current market state (not 5+ sec old).
-            # The primary strategy gets fresh data before execution.
-            # ─────────────────────────────────────────────────────────────
-            if runtime_decision.get('approved'):
-                try:
-                    snapshot_fresh = _build_live_snapshot(
-                        SYMBOL,
-                        strategy=active_strategy,
-                    )
-                    if (
-                        snapshot_fresh
-                        and snapshot_fresh.get('ready') is True
-                        and snapshot_fresh.get('signal') == snapshot.get('signal')
-                        and snapshot_fresh.get('strategy') == active_strategy
-                        and isinstance(snapshot_fresh.get('quality_gate'), dict)
-                        and isinstance(snapshot_fresh.get('execution'), dict)
-                    ):
-                        snapshot = snapshot_fresh
-                        print(f'[FRESHNESS] Snapshot refreshed | Price: {snapshot.get("entry_price", 0):.2f} | ATR: {snapshot.get("atr", 0):.2f}')
-                    elif snapshot_fresh:
-                        print('[FRESHNESS] Signal, strategy, or fields changed; retaining authority-reviewed snapshot')
-                except Exception as _snapshot_refresh_err:
-                    print(f'⚠️ [FRESHNESS] Snapshot refresh failed (using stale): {_snapshot_refresh_err}')
-
-            lot = 0  # Initialize lot before use
-            if runtime_decision.get('approved'):
-                # ─────────────────────────────────────────────────────────
-                # SIZE-TIER RESOLUTION — authority gates EXECUTION,
-                # quality and execution grade determine LOT SIZE TIER.
-                #
-                # Rule:  authority  → sole arbiter of whether to execute
-                #        quality    → sets the lot-size tier (FULL/REDUCED/MICRO)
-                #        execution  → further refines lot via exec_grade in
-                #                     calculate_smart_lot (unchanged)
-                #
-                # When authority says FULL but quality says EXECUTE_REDUCED,
-                # we execute at REDUCED — not FULL, not blocked.
-                # When execution grade is REJECT, we fall back to MICRO tier
-                # but still execute (authority approved; exec_grade passed
-                # through to calculate_smart_lot which will apply its own
-                # multiplier — it does NOT zero out lot for REJECT grade).
-                # ─────────────────────────────────────────────────────────
-                _TIER_RANK = {'MICRO': 0, 'REDUCED': 1, 'FULL': 2}
-                _QUALITY_TIER_MAP = {
-                    'STRICT_PASS':     'FULL',
-                    'EXECUTE_FULL':    'FULL',
-                    'ADAPTIVE_PASS':   'REDUCED',
-                    'EXECUTE_REDUCED': 'REDUCED',
-                    'EXECUTE_MICRO':   'MICRO',
-                    'REJECT':          'MICRO',   # authority overrides; minimum tier
-                }
-                _auth_mode = runtime_decision.get('mode', 'MICRO')
-                _qual_raw  = snapshot['quality_gate'].get('mode', 'REJECT')
-                _qual_mode = _QUALITY_TIER_MAP.get(_qual_raw, 'MICRO')
-                # Take the most conservative (smallest rank) of the two
-                _effective_mode = (
-                    _auth_mode
-                    if _TIER_RANK.get(_auth_mode, 0) <= _TIER_RANK.get(_qual_mode, 0)
-                    else _qual_mode
-                )
-                _smc_confirmed = bool(snapshot.get('smc_confirmed', False))
-                _smc_grade = str(snapshot.get('entry_grade', 'NONE') or 'NONE').upper()
-                _candle = snapshot.get('candle') or {}
-                _candle_gate = _candle.get('gate_v3') or {}
-                _two_candle_confirmation = bool(
-                    _candle_gate.get('m5_aligned')
-                    and _candle_gate.get('m15_aligned')
-                )
-                strategy_confirmation = (
-                    _smc_confirmed and bool(_candle.get('confirmed'))
-                    if active_strategy == 'DAILY'
-                    else _smc_confirmed and _two_candle_confirmation
-                )
-                if not strategy_confirmation:
-                    _effective_mode = 'REDUCED'
-                if _smc_grade == 'NONE':
-                    _effective_mode = 'MICRO'
-                _exec_grade_used = snapshot['execution'].get('grade', 'C')
-                _exec_approved   = snapshot['execution'].get('approved', False)
-                print(
-                    f'V3-FIXED sizing: auth={_auth_mode} | qual={_qual_raw}→{_qual_mode} '
-                    f'| effective={_effective_mode} '
-                    f'| strategy={active_strategy} confirmed={strategy_confirmation} '
-                    f'| exec_grade={_exec_grade_used} exec_approved={_exec_approved}'
-                )
-
-                # =============================================================
-                # PHASE 5 — OPPORTUNITY ALLOCATOR INTEGRATION (already evaluated centrally)
-                # Use the pre-computed _central_opp_rank from before runners were invoked.
-                # This ensures SMC uses the same ranking as other strategies.
-                # =============================================================
-                _opp_rank = _central_opp_rank
-                _risk_multiplier_from_allocator = 1.0
-
-                if _PHASE5_ALLOCATOR_AVAILABLE and _opp_rank is not None:
-                    print(f"[PHASE5-SMC] Using central ranking | Grade: {_opp_rank.grade} | Score: {_opp_rank.score:.0f}")
-                    _risk_multiplier_from_allocator = effective_risk_adjustment(
-                        _opp_rank,
-                        live_enabled=PHASE5_OPPORTUNITY_ALLOCATOR_LIVE_ENABLED,
-                    )
-
-                    if _opp_rank.should_reject:
-                        if PHASE5_OPPORTUNITY_ALLOCATOR_LIVE_ENABLED:
-                            print(f"[PHASE5] ALLOCATOR_REJECT | {_opp_rank.reasoning}")
-                            print('FINAL_DECISION: REJECTED_BY_ALLOCATOR')
-                            time.sleep(CHECK_INTERVAL)
-                            continue
-                        print(
-                            f"[PHASE5] ADVISORY_WEAK | {_opp_rank.reasoning}"
-                            " | live sizing unchanged"
-                        )
-                    else:
-                        if PHASE5_OPPORTUNITY_ALLOCATOR_LIVE_ENABLED:
-                            print(f"[PHASE5] Applying sizing: risk_mult={_risk_multiplier_from_allocator:.2f}")
-                        else:
-                            print("[PHASE5] ADVISORY_ONLY | live sizing unchanged")
-
-                # This remains the nominal sizing input; the final stop-loss
-                # risk is independently capped against the live 10% limit.
-                _auth_risk_mult = float(runtime_decision.get('risk_multiplier', 0.5) or 0.5)
-                _combined_risk_mult = _auth_risk_mult * _risk_multiplier_from_allocator
-                risk_percent = round(max(
-                    MIN_EFFECTIVE_RISK_PERCENT,
-                    min(MAX_RISK_TOTAL, RISK_PER_TRADE_PERCENT * _combined_risk_mult)
-                ), 3)
-
-                # =========================================================
-                # POSITION CHECK & AUTHORITY GATE
-                # =========================================================
-                positions = mt5.positions_get(symbol=SYMBOL) if MT5_AVAILABLE else None
-
-                # FER3ON FINAL [SAFETY-1]: positions_get() returned None means MT5 state is unknown.
-                # This is not "safe to proceed" — it's "data unavailable, must not trade".
-                # Fail-closed: treat None/False as a hard block, never assume zero positions.
-                if MT5_AVAILABLE and positions is None:
-                    print(f'🛑 POSITION_CHECK_FAILED | MT5 state unknown, blocking trade (fail-closed)')
-                    time.sleep(CHECK_INTERVAL)
-                    continue
-
-                same_direction_count = 0
-                if positions:
-                    signal_type = snapshot['signal']
-                    for pos in positions:
-                        if (
-                            signal_type == "BUY"
-                            and pos.type == mt5.POSITION_TYPE_BUY
-                        ):
-                            same_direction_count += 1
-                        elif (
-                            signal_type == "SELL"
-                            and pos.type == mt5.POSITION_TYPE_SELL
-                        ):
-                            same_direction_count += 1
-
-                    if same_direction_count >= MAX_SAME_DIRECTION_POSITIONS:
-                        print(
-                            f"🚫 MAX SAME DIRECTION REACHED ({same_direction_count}/{MAX_SAME_DIRECTION_POSITIONS})"
-                        )
-                        time.sleep(CHECK_INTERVAL)
-                        continue
-
-                # =========================================================
-                # V3.5 PHASE-1 FIX: Portfolio Risk Authority gate.
-                # evaluate_risk() MUST be called BEFORE calculate_smart_lot()
-                # to ensure final_risk_percent is used for lot sizing.
-                # Previously this was called AFTER lot sizing, which meant
-                # lot could exceed what the authority actually approved.
-                # =========================================================
-                # Keep the in-memory authority synchronized with the broker
-                # balance before it evaluates any risk limits. The snapshot
-                # may have been built earlier in the heartbeat, and the
-                # account can change after a closed trade.
-                current_live_balance = _live_account_balance()
-                if current_live_balance is None:
-                    print('🛑 ACCOUNT_BALANCE_CHECK_FAILED | MT5 balance unavailable, blocking trade (fail-closed)')
-                    time.sleep(CHECK_INTERVAL)
-                    continue
-                snapshot['balance'] = current_live_balance
-                sync_portfolio_equity(current_live_balance)
-
-                risk_decision = evaluate_risk(
-                    strategy=active_strategy,
-                    direction=snapshot['signal'],
-                    requested_risk_percent=risk_percent,
-                    candidate_meta={'symbol': SYMBOL},
-                    ml_advice_boost=0.0,
-                    ml_advice_enabled=False,
-                )
-                try:
-                    from analytics.authority_impact import record_risk_decision
-                    record_risk_decision(
-                        strategy=active_strategy, direction=snapshot['signal'],
-                        requested_risk_percent=risk_percent, decision=risk_decision,
-                    )
-                except Exception as _impact_log_err:
-                    print(f'⚠️ AUTHORITY_IMPACT_LOG_FAILED (non-fatal): {_impact_log_err}')
-                if not risk_decision.approved:
-                    print(f"🛑 PORTFOLIO_RISK_BLOCK | {risk_decision.rejection_reason} | {risk_decision.notes}")
-                    time.sleep(CHECK_INTERVAL)
-                    continue
-                
-                # FER3ON FINAL [EXPOSURE-4]: Authority computes final_risk_percent based on
-                # position limits, daily/weekly loss caps, and other portfolio constraints.
-                # Use this computed value instead of the nominal risk_percent that was
-                # requested before the authority's constraints were applied.
-                # This ensures lot sizing is consistent with what the authority actually approved.
-                final_risk_for_sizing = float(risk_decision.final_risk_percent or risk_percent)
-                if final_risk_for_sizing != risk_percent:
-                    print(f'🔧 RISK_ADJUSTED | requested={risk_percent:.3f}% → approved={final_risk_for_sizing:.3f}% by authority')
-                    risk_percent = final_risk_for_sizing
-
-                # ═════════════════════════════════════════════════════════════
-                # ARCHITECTURE FIX #5: CONSISTENCY VALIDATION
-                # The broker balance was synchronized immediately before the
-                # authority gate. Keep this check as a diagnostic guard only;
-                # never replace a fresh broker value with stale in-memory data.
-                # ═════════════════════════════════════════════════════════════
-                try:
-                    from core.portfolio_risk_authority import get_portfolio_state
-                    _portfolio = get_portfolio_state()
-                    _snapshot_balance = float(snapshot.get('balance', 0) or 0)
-                    _authority_balance = float(_portfolio.current_equity or 0)
-                    
-                    if abs(_snapshot_balance - _authority_balance) > 1.0:  # Tolerance: $1
-                        print(f'⚠️ [CONSISTENCY] Balance mismatch | snapshot=${_snapshot_balance:.2f} != authority=${_authority_balance:.2f}')
-                        print(f'   Broker balance retained as ground truth; authority will resync next cycle')
-                except Exception as _consistency_err:
-                    print(f'⚠️ [CONSISTENCY] Check failed (non-fatal): {_consistency_err}')
-
-                # NOW calculate lot using the authority-approved risk_percent
-                lot, raw_lot, lot_adjustments = calculate_smart_lot(
-                    balance=snapshot['balance'],
-                    risk_percent=risk_percent,
-                    sl_dist=snapshot['sl_dist'],
-                    symbol=SYMBOL,
-                    quality_score=snapshot['quality_score'],
-                    session=snapshot['session'],
-                    recovery_mode=False,
-                    exec_grade=_exec_grade_used,
-                    ai_score=snapshot['ml'].get('ml_score', 50),
-                    brain_score=snapshot['brain'].get('master_score', 50),
-                    session_score=snapshot['decision_context'].context_score,
-                    aggression_mode='SMART',
-                    strategy=active_strategy,
-                    market_regime=snapshot['market_regime'],
-                    size_mode=_effective_mode,
-                    structural_stop=(
-                        (snapshot.get('adaptive_sltp') or {}).get(
-                            'selected_stop_source'
-                        ) == 'structure'
-                    ),
-                )
-                print(f'POSITION SIZING | raw_lot={raw_lot} final_lot={lot} adjustments={lot_adjustments}')
-                if lot > MAX_LOT:
-                    lot = MAX_LOT
-                    print(f'🛡 LOT_CAPPED | to MAX_LOT={MAX_LOT}')
-
-                if _cooldown_active_for(active_strategy):
-                    print(f"🛑 COOLDOWN_BLOCK | {active_strategy} | {TRADE_COOLDOWN}s window")
-                    time.sleep(CHECK_INTERVAL)
-                    continue
-
-                if lot > 0 and MT5_AVAILABLE and SHADOW_ONLY_RUNTIME:
-                    _virtual_id = _candidate_id
-                    try:
-                        from analytics.shadow_counterfactual import log_virtual_shadow
-                        if _virtual_id and _virtual_id not in _virtual_shadow_seen:
-                            _virtual_logged = log_virtual_shadow({
-                                'signal_id': _virtual_id,
-                                'candidate_id': _candidate_id,
-                                'symbol': SYMBOL,
-                                'direction': snapshot.get('signal', 'NONE'),
-                                'signal_time': datetime.now(timezone.utc).isoformat(),
-                                'entry_price': float(snapshot.get('entry_price', current_price) or current_price),
-                                'sl_dist': float(snapshot.get('sl_dist', 0) or 0),
-                                'tp_dist': float(snapshot.get('tp_dist', 0) or 0),
-                                'atr': float(snapshot.get('atr', 0) or 0),
-                                'regime': snapshot.get('market_regime', 'UNKNOWN'),
-                                'session': snapshot.get('session', 'UNKNOWN'),
-                                'strategy': active_strategy,
-                                'confidence': (snapshot.get('confidence') or {}).get('pct', 0) if isinstance(snapshot.get('confidence'), dict) else snapshot.get('confidence', 0),
-                                'quality_score': snapshot.get('quality_score', 0),
-                                'config_revision': 'recovery_atr_v1',
-                                'sltp_mode': 'ATR_PROFILE',
-                                'virtual_reason': 'SHADOW_ONLY_RUNTIME',
-                            })
-                            if _virtual_logged:
-                                _virtual_shadow_seen.add(_virtual_id)
-                                _virtual_shadow_failed.discard(_virtual_id)
-                            elif _virtual_id not in _virtual_shadow_failed:
-                                print(f'⚠️ VIRTUAL_SHADOW_LOG_ERROR: record was not persisted for signal {_virtual_id}; will retry')
-                                _virtual_shadow_failed.add(_virtual_id)
-                    except Exception as _virtual_shadow_err:
-                        if _virtual_id not in _virtual_shadow_failed:
-                            print(f'⚠️ VIRTUAL_SHADOW_LOG_ERROR: {_virtual_shadow_err}; will retry signal {_virtual_id}')
-                            _virtual_shadow_failed.add(_virtual_id)
-
-                if lot > 0 and MT5_AVAILABLE and not SHADOW_ONLY_RUNTIME:
-
-                    from core.sl_tp_finalizer import is_structural_stop
-
-                    request = _build_order_request(
-                        snapshot['signal'],
-                        lot,
-                        snapshot['sl_dist'],
-                        snapshot['tp_dist'],
-                        atr=snapshot.get('atr', 0.0),
-                        strategy=active_strategy,
-                        tick=snapshot.get('tick'),
-                        structural_stop=is_structural_stop(
-                            snapshot.get('adaptive_sltp')
-                        ),
-                        market_regime=snapshot.get('market_regime'),
-                        confidence=snapshot.get('confidence', 1.0),
-                        limit_price=(
-                            snapshot.get('entry_price')
-                            if active_strategy == 'SMC' else None
-                        ),
-                    )
-                    if request.get('valid') is False:
-                        print(
-                            '🛑 ORDER_BUILD_BLOCKED | '
-                            f"{request.get('reason', 'INVALID_REQUEST')}"
-                        )
-                        time.sleep(CHECK_INTERVAL)
-                        continue
-                    if active_strategy == 'SMC':
-                        final_rr = _finalized_reward_risk(
-                            request.get('price'),
-                            request.get('sl'),
-                            request.get('tp'),
-                        )
-                        if final_rr < MIN_RR_RATIO:
-                            print(
-                                '🛑 ORDER_BUILD_BLOCKED | '
-                                f'FINALIZED_RR_BELOW_MINIMUM '
-                                f'rr={final_rr:.3f} minimum={MIN_RR_RATIO:.3f}'
-                            )
-                            time.sleep(CHECK_INTERVAL)
-                            continue
-
-                    _snap_structure = snapshot.get('structure') or {}
-                    _snap_structure_analysis = snapshot.get('structure_analysis') or {}
-                    _snap_liquidity = snapshot.get('liquidity') or {}
-                    _liq_bias = _snap_liquidity.get('bias')
-                    _liq_map_dir = 'UP' if _liq_bias == 'BUY' else 'DOWN' if _liq_bias == 'SELL' else 'NEUTRAL'
-                    from core.trade_event_ledger import (
-                        append_trade_event,
-                        create_trade_correlation_id,
-                    )
-                    _stop_diagnostics = snapshot.get('adaptive_sltp') or {}
-                    _stop_anchor = _stop_diagnostics.get('selected_stop_anchor') or {}
-                    _decision_id = create_trade_correlation_id(
-                        symbol=SYMBOL,
-                        strategy=active_strategy,
-                        signal=snapshot['signal'],
-                        decision_bar_time=snapshot.get('decision_bar_time'),
-                        entry_price=request.get('price'),
-                        stop_loss=request.get('sl'),
-                        take_profit=request.get('tp'),
-                    )
-                    _entry_attribution = build_entry_attribution(
-                        snapshot, runtime_decision
-                    )
-                    append_trade_event(
-                        'DECISION',
-                        _decision_id,
-                        candidate_id=_candidate_id or None,
-                        symbol=SYMBOL,
-                        strategy=active_strategy,
-                        signal=snapshot['signal'],
-                        decision_bar_time=snapshot.get('decision_bar_time'),
-                        atr=float(snapshot.get('atr', 0) or 0),
-                        entry_price=request.get('price'),
-                        stop_loss=request.get('sl'),
-                        take_profit=request.get('tp'),
-                        stop_source=_stop_diagnostics.get('selected_stop_source'),
-                        stop_anchor=_stop_anchor,
-                        stop_selection_reason=_stop_diagnostics.get('stop_selection_reason'),
-                        stop_timeframe=_stop_diagnostics.get('stop_timeframe'),
-                        stop_reason=_stop_diagnostics.get('stop_reason'),
-                        stop_buffer=_stop_diagnostics.get('structure_buffer'),
-                        entry_reason=_entry_attribution['entry_reason'],
-                        entry_conditions=_entry_attribution['entry_conditions'],
-                        entry_evidence=_entry_attribution['entry_evidence'],
-                    )
-
-                    result = execute_trade(
-                        request=request,
-                        strategy=active_strategy,
-                        signal=snapshot['signal'],
-                        lot=lot,
-                        sl_dist=snapshot['sl_dist'],
-                        tp_dist=snapshot['tp_dist'],
-                        rr_ratio=snapshot['execution'].get('rr_ratio', 0),
-                        risk_percent=risk_percent,
-                        exec_grade=_exec_grade_used,
-                        final_brain={'final_score': snapshot['brain'].get('master_score', 50)},
-                        quality_score=snapshot['quality_score'],
-                        confidence=snapshot['confidence'],
-                        market_regime=snapshot['market_regime'],
-                        atr=snapshot['atr'],
-                        session=snapshot['session'],
-                        magic=DAILY_MAGIC if active_strategy == 'DAILY' else SMC_MAGIC,
-                        tp_tiers=snapshot.get('tp_tiers'),
-                        choch_state=_snap_structure.get('structure', 'UNKNOWN'),
-                        choch_strength=_snap_structure_analysis.get('choch_strength', 'WEAK'),
-                        liq_map_score=_snap_liquidity.get('score', 0),
-                        liq_map_dir=_liq_map_dir,
-                        mtf_strength=snapshot.get('mtf_strength', 0),
-                        mtf_structural=1 if _snap_structure.get('mtf_aligned') else 0,
-                        size_mode=_effective_mode,
-                        decision_id=_decision_id,
-                        stop_diagnostics=_stop_diagnostics,
-                        entry_reason=_entry_attribution['entry_reason'],
-                        entry_conditions=_entry_attribution['entry_conditions'],
-                        entry_evidence=_entry_attribution['entry_evidence'],
-                    )
-                    # Shape-agnostic read of the two fields this block branches
-                    # on: execute_trade returns the MT5 result object for a
-                    # market fill and the pending-order dict for a limit order.
-                    _result_retcode = (
-                        result.get('retcode')
-                        if isinstance(result, dict)
-                        else getattr(result, 'retcode', None)
-                    )
-                    _result_order = (
-                        result.get('order')
-                        if isinstance(result, dict)
-                        else getattr(result, 'order', None)
-                    )
-                    append_trade_event(
-                        'DECISION_EXECUTION_RESULT',
-                        _decision_id,
-                        retcode=_result_retcode,
-                        comment=(
-                            result.get('comment')
-                            if isinstance(result, dict)
-                            else getattr(result, 'comment', None)
-                        ),
-                        order_ticket=_result_order,
-                        deal_ticket=(
-                            result.get('deal')
-                            if isinstance(result, dict)
-                            else getattr(result, 'deal', None)
-                        ),
-                        fill_price=(
-                            result.get('price')
-                            if isinstance(result, dict)
-                            else getattr(result, 'price', None)
-                        ),
-                        fill_volume=(
-                            result.get('volume')
-                            if isinstance(result, dict)
-                            else getattr(result, 'volume', None)
-                        ),
-                    )
-
-                    if (
-                        request.get('action') == mt5.TRADE_ACTION_PENDING
-                        and _result_retcode == mt5.TRADE_RETCODE_PLACED
-                    ):
-                        print(
-                            '⏳ SMC LIMIT ORDER PLACED | '
-                            f"ticket={_result_order} entry={request['price']} "
-                            f"expires={request['expiration']}"
-                        )
-                    elif result is not None and getattr(result, "retcode", None) == mt5.TRADE_RETCODE_DONE:
-                        filled_lot = get_filled_volume(result, request.get('volume', lot))
-                        print(f'✅ TRADE OPENED | ticket={result.order} lot={filled_lot}')
-                        _register_trade_opened(active_strategy)
-                        _log_strategy_status(
-                            active_strategy,
-                            'OPENED',
-                            'ORDER_FILLED',
-                            bar_time=snapshot.get('decision_bar_time'),
-                            signal=snapshot.get('signal'),
-                        )
-                        if snapshot.get('session') == 'OFF_HOURS':
-                            _register_off_hours_trade()
-                        
-                        # =================================================================
-                        # SMART COUNTER-TRADING ADVISORY [FER3ON-FIX-2026-09-02]
-                        # After opening primary trade, evaluate if a counter position
-                        # would be beneficial based on strong signal bias.
-                        # This is ADVISORY ONLY — logged but not auto-executed to avoid
-                        # increasing exposure during high-bias periods.
-                        # =================================================================
-                        if _SMART_COUNTER_AVAILABLE:
-                            try:
-                                _counter_pos = get_counter_position(
-                                    original_signal=snapshot['signal'],
-                                    original_lot=filled_lot,
-                                    original_sl=snapshot['sl_dist'],
-                                    original_tp=snapshot['tp_dist'],
-                                )
-                                if _counter_pos and _counter_pos.get('enabled'):
-                                    print(
-                                        f'[SMART-COUNTER-ADVISORY] | Signal: {_counter_pos["counter_signal"]} | '
-                                        f'Lot: {_counter_pos["counter_lot"]} | '
-                                        f'Confidence: {_counter_pos["confidence"]} | '
-                                        f'{_counter_pos["reasoning"]}'
-                                    )
-                                    # تسجيل الاستشارة (للتحليل اللاحق)
-                                    # لكن لا تنفذ تلقائياً الآن (التنفيذ اختياري يدوي)
-                                    log_counter_trade(snapshot['signal'], _counter_pos)
-                            except Exception as _counter_trading_err:
-                                print(f"⚠️ [SMART-COUNTER] Advisory calculation failed (non-fatal): {_counter_trading_err}")
-                        
-                        try:
-                            _entry_price_val = float(getattr(result, 'price', 0) or 0)
-                            _sl_price_val = float(request.get('sl', 0) or 0)
-                            _realized_risk_pct = compute_realized_risk_percent(
-                                lot=filled_lot,
-                                entry_price=_entry_price_val,
-                                sl_price=_sl_price_val,
-                                balance=_account_balance(),
-                            )
-                            record_trade_open(
-                                ticket=int(result.order),
-                                strategy=active_strategy,
-                                direction=snapshot['signal'],
-                                lot=filled_lot,
-                                # FER3ON FINAL [EXPOSURE-1]: record the ACTUAL
-                                # realized risk (from final lot + SL), not the
-                                # nominal pre-sizing risk_percent — see
-                                # FER3ON_FINAL_CHANGELOG.md [EXPOSURE-1].
-                                risk_percent=_realized_risk_pct,
-                                entry_price=_entry_price_val,
-                                sl=_sl_price_val,
-                                tp=float(request.get('tp', 0) or 0),
-                                symbol=SYMBOL,
-                                meta={'quality_score': snapshot['quality_score'], 'session': snapshot.get('session')},
-                            )
-                        except Exception as exc:
-                            print(f'⚠️ record_trade_open failed: {exc}')
-                    else:
-                        _skip_comment = None
-                        _skip_retcode = None
-                        if isinstance(result, dict):
-                            _skip_comment = result.get("comment")
-                            _skip_retcode = result.get("retcode")
-                        else:
-                            _skip_comment = getattr(result, "comment", None)
-                            _skip_retcode = getattr(result, "retcode", None)
-                        print(
-                            f"V3-FIXED execution skipped | reason={_skip_comment or 'UNKNOWN'}"
-                            f" retcode={_skip_retcode}"
-                        )
-                else:
-                    # lot=0 (sizing computed zero) or MT5 not available — not a policy block.
-                    print(
-                        f'V3-FIXED skip: lot={lot:.3f} MT5_AVAILABLE={MT5_AVAILABLE}'
-                        f' | effective_mode={_effective_mode} exec_grade={_exec_grade_used}'
-                    )
-            else:
-                # Authority rejected — the sole legitimate block path.
-                _block_reason = (
-                    runtime_decision.get('hard_block_reason')
-                    or runtime_decision.get('reason')
-                    or 'AUTHORITY_REJECTED'
-                )
-                print(f'V3-FIXED blocked: AUTHORITY | {_block_reason}')
-
-            try:
-                certification = update_certification_progress()
-                analytics_result = analyze_trades()
-                metrics = analytics_result[1] if isinstance(analytics_result, tuple) else {}
-                write_daily_performance_report(metrics=metrics)
-            except Exception as exc:
-                print(f'Post-cycle sync warning: {exc}')
-                history_sync = {}
-                certification = {}
-
-            # =================================================================
-            # PHASE 3 — Notify trade close (updates STRATEGY_DNA, FINAL_BRAIN)
-            # =================================================================
-            if _PHASE3_AVAILABLE:
-                for closed_event in history_sync.get('close_events', []):
-                    try:
-                        _phase3_notify_trade_closed(
-                            ticket=int(closed_event.get('ticket') or 0),
-                            strategy=str(closed_event.get('strategy') or 'UNKNOWN'),
-                            session=str(snapshot.get('session', 'UNKNOWN') or 'UNKNOWN'),
-                            regime=str(snapshot.get('market_regime', 'UNKNOWN') or 'UNKNOWN'),
-                            was_winner=closed_event.get('result') == 'WIN',
-                            profit=float(closed_event.get('profit') or 0.0),
-                            shadow_final_brain_decision=_last_phase3_shadow_decision,
-                            ml_prediction_timestamp=_last_phase3_ml_timestamp,
-                        )
-                    except Exception as _p3_close_err:
-                        print(f"[PHASE3] Trade close notify error (non-fatal): {_p3_close_err}")
-            # =================================================================
-            # END PHASE 3 TRADE CLOSE
-            # =================================================================
-
-            quota = get_quota_state()
-            ai_memory_rows = int(certification.get('closed_trade_count', 0) or 0)
-            
-            # =================================================================
-            # SMART COUNTER-TRADING SUMMARY [FER3ON-FIX-2026-09-02]
-            # Log periodic counter-trading stats for monitoring
-            # =================================================================
-            if _SMART_COUNTER_AVAILABLE and counter % 100 == 0:  # Every 100 cycles
-                try:
-                    _ct_summary = get_counter_trading_summary()
-                    if _ct_summary.get('total_counter_trades', 0) > 0:
-                        print(
-                            f"[SMART-COUNTER] Summary | "
-                            f"Total: {_ct_summary['total_counter_trades']} | "
-                            f"Wins: {_ct_summary['wins']} | "
-                            f"SR: {_ct_summary['success_rate']}% | "
-                            f"Avg Conf: {_ct_summary['avg_confidence']}"
-                        )
-                except Exception as _ct_summary_err:
-                    print(f"⚠️ [SMART-COUNTER] Summary calculation failed: {_ct_summary_err}")
-            
-            telegram_status = check_telegram_health()
-            run_watchdog_cycle(
-                mt5_available=MT5_AVAILABLE,
-                memory_available=True,
-                telegram_available=telegram_status["available"],
-                cpu_ok=True,
-                db_ok=True,
-                production_ready=_system_startup_ready,
-                signal_quality=int(snapshot['quality_score']),
-                process_alive=True,
-                cpu_percent=0.0,
-                disk_ok=True,
-                loop_frozen=False,
-                feed_ok=snapshot.get('tick') is not None,
-                ram_ok=True,
-                ram_percent=0.0,
-                rss_mb=0.0,
-                rss_growth_mb=0.0,
-                ai_memory_healthy=True,
-                ai_memory_rows=ai_memory_rows,
-                db_latency_ms=0.0,
-                telegram_latency_ms=telegram_status["latency_ms"] or 0.0,
-                loop_latency_sec=time.time() - loop_start,
-                historical_degradation=0 if quota.get('remaining_total', 0) > 0 else 1,
-            )
 
             # ═════════════════════════════════════════════════════════════
             # ARCHITECTURE FIX #6: ADAPTIVE SLEEP FOR REDUCED LATENCY
