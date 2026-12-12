@@ -3943,6 +3943,49 @@ def _log_position_management(cycle: int, decisions: list) -> None:
     print(f"[POSITION_MGMT] cycle={cycle} open={len(decisions)} | " + " | ".join(parts))
 
 
+def _management_atr(symbol: str) -> float:
+    """M5 ATR for open-position management.
+
+    Same source as snapshot['management_atr'] in _build_live_snapshot
+    (ATR of the last 120 closed M5 bars), read directly so that management
+    does not depend on a snapshot being built on this cycle.
+    """
+    try:
+        if mt5 is None:
+            return 0.0
+        rates = mt5.copy_rates_from_pos(symbol, mt5.TIMEFRAME_M5, 1, 120)
+        if rates is None or len(rates) < 30:
+            return 0.0
+        return float(calculate_atr(rates) or 0.0)
+    except Exception:
+        return 0.0
+
+
+def _run_cycle_position_management(counter: int, snapshot: dict | None = None) -> bool:
+    """Manage open positions once per cycle. True when management is healthy.
+
+    Called at the top of every cycle, before every early return, so an open
+    position is still managed on a cycle that ends at the weekly-close guard,
+    at the SMC pending-order guard, or at the entry readiness gate.
+    """
+    atr = 0.0
+    if snapshot:
+        atr = float(
+            snapshot.get('management_atr', snapshot.get('atr', 0.0)) or 0.0
+        )
+    if atr <= 0:
+        atr = _management_atr(SYMBOL)
+    result = manage_open_positions(SYMBOL, atr)
+    _log_position_management(counter, result.get('decisions') or [])
+    if not result.get('ok'):
+        print(
+            f"⚠️ POSITION_MANAGER_DEGRADED | "
+            f"errors={result.get('errors', [])}"
+        )
+        return False
+    return True
+
+
 def main():
     print('=' * 60)
     print('   FER3ON-AI-V3-PLUS-PLUS-PLUS')
@@ -4101,6 +4144,15 @@ def main():
                 observed_tick_age_seconds,
             )
 
+            # Open-position management runs here, at the top of the cycle and
+            # before every early return below: the weekly-close guard, the SMC
+            # pending-order guard and the entry readiness gate. It used to sit
+            # after the weekly-close guard, so every cycle from Friday 22:00
+            # Cairo to Monday 00:00 Cairo `continue`d past it and an open
+            # position got no break-even, trailing or TP-ladder management for
+            # the whole weekend.
+            _management_ok = _run_cycle_position_management(counter)
+
             if weekly_market_close_blocked:
                 try:
                     from core.weekly_close_manager import (
@@ -4228,29 +4280,13 @@ def main():
             if snapshot is not primary_snapshot:
                 print('[STRATEGY_ROUTER] DAILY selected as directional fallback')
 
-            # Open-position management runs BEFORE the entry readiness gate.
-            # It used to sit further down, after the gate, so any cycle where no
-            # entry strategy was ready hit "V3+++ skipped" and `continue`d past
-            # it: an open position then received no break-even / trailing at all
-            # until a fresh entry signal appeared. Management does not depend on
-            # this cycle's entry decision, so it moves in front of the gate.
-            # Entry evaluation itself still stays behind the gate.
-            if not weekly_market_close_blocked:
-                _position_management = manage_open_positions(
-                    SYMBOL,
-                    snapshot.get('management_atr', snapshot.get('atr', 0.0)),
-                )
-                _log_position_management(
-                    counter,
-                    _position_management.get('decisions') or [],
-                )
-                if not _position_management.get('ok'):
-                    print(
-                        f"⚠️ POSITION_MANAGER_DEGRADED | "
-                        f"errors={_position_management.get('errors', [])}"
-                    )
-                    time.sleep(CHECK_INTERVAL)
-                    continue
+            # Management already ran at the top of this cycle
+            # (_run_cycle_position_management, before the weekly-close guard).
+            # Entry evaluation stays blocked when management is degraded, as
+            # before.
+            if not _management_ok:
+                time.sleep(CHECK_INTERVAL)
+                continue
 
             if not snapshot.get('ready'):
                 _skip_reason = snapshot.get('reason', 'NO_RUNTIME_SNAPSHOT')
