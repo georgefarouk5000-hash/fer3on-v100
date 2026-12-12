@@ -1086,6 +1086,9 @@ def sync_mt5_history(offset_seconds=None):
                         ),
                         is_win=(result == "WIN"),
                         build_id=BUILD_ID,
+                        # ACCOUNT SCOPE: الصف ده اتكتب دلوقتي من البوت
+                        # الشغال، فبياخد الحساب الحالي وقت الكتابة.
+                        account_id=get_cached_account_id(),
                         extra={
                             "source": "mt5_history_sync",
                             "deal_ticket": int(deal.ticket),

@@ -142,6 +142,26 @@ def _load_fingerprint() -> Optional[Dict[str, Any]]:
         return None
 
 
+def get_report_account_id() -> str:
+    """رقم الحساب اللي التقارير بتتحسب عليه.
+
+    أثناء التشغيل: الحساب الحالي من MT5 (نفس get_cached_account_id).
+    لو MT5 مش متاح (سكريبت تقارير أوفلاين): آخر حساب البوت اشتغل عليه،
+    من account_fingerprint.json اللي ensure_account_scope بيكتبه عند كل
+    startup. لو الاتنين مش معروفين يرجع "" — وساعتها التقارير بتستبعد أي
+    صف مسجّل بحساب صريح، عشان ماتدخلش صفقة حساب تاني في تقرير حساب مفيهوش
+    ولا صفقة.
+    """
+    current = get_cached_account_id()
+    if current:
+        return current
+    fingerprint = _load_fingerprint() or {}
+    login = fingerprint.get("account_login")
+    if login in (None, -1, "-1"):
+        return ""
+    return str(login)
+
+
 def _save_fingerprint(login: int, *, previous_login: Optional[int] = None) -> None:
     os.makedirs(os.path.dirname(FINGERPRINT_PATH), exist_ok=True)
     payload = {

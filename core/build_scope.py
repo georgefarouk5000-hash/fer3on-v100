@@ -79,6 +79,25 @@ def _is_current_build(row, date_field):
     return dt >= cutoff
 
 
+def account_in_scope(row_account_id, scope_account_id) -> bool:
+    """القاعدة الوحيدة للحساب في المشروع: هل صف مسجّل بحساب معيّن داخل نطاق
+    حساب معيّن؟ نفس القاعدة اللي فلترة البيلد بتستخدمها — واتفصلت في دالة
+    عشان تقارير Truth Layer (analytics/truth_layer.py) تقرأ بنفس القاعدة
+    بالظبط، مش بقاعدة تانية.
+
+      - صف مالوش account_id خالص = داخل النطاق. توافق خلفي بالحرف زي فحص
+        build_id: البيانات القديمة اللي اتسجلت قبل ما العمود يتضاف مايتستبعدش.
+      - الاستبعاد بيحصل بس لو الصف *فيه* account_id صريح ومختلف.
+      - لو النطاق نفسه غير معروف (فاضي) فالصف المسجّل بحساب صريح يبقى برّه
+        النطاق: عدم اليقين مش دليل على إنه لنفس الحساب.
+    """
+    value = str(row_account_id or "").strip()
+    if not value:
+        return True
+    scope = str(scope_account_id or "").strip()
+    return bool(scope) and value == scope
+
+
 def _is_current_account(row):
     """
     [FER3ON-FIX-2026-08-28] فحص إضافي مستقل عن فحص البيلد. المشكلة اللي
@@ -89,13 +108,9 @@ def _is_current_account(row):
     نفس فلسفة فحص build_id بالحرف: لو الصف مالوش account_id خالص (بيانات
     قديمة اتسجلت قبل الإضافة دي) لا نستبعد حاجة — تراجع (backward compat)
     مش كسر. الاستبعاد بيحصل بس لو الصف *فيه* account_id صريح ومختلف عن
-    الحساب الحالي.
+    الحساب الحالي. القاعدة نفسها في account_in_scope فوق.
     """
-    account_id = str(row.get("account_id", "") or "").strip()
-    if not account_id:
-        return True
-    current = _get_current_account_id()
-    return bool(current) and account_id == str(current)
+    return account_in_scope(row.get("account_id", ""), _get_current_account_id())
 
 
 def is_current_build_row(row, date_field="date"):

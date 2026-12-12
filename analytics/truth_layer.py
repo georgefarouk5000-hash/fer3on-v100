@@ -29,6 +29,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from core.account_scope import get_report_account_id
+from core.build_scope import account_in_scope
 from core.settings import (
     TRUTH_LAYER_DIR,
     TRUTH_LAYER_TRADE_HISTORY,
@@ -80,6 +82,7 @@ class TradeRecord:
     entry_conditions: List[str] = field(default_factory=list)
     is_win: bool = False
     build_id: str = ""
+    account_id: str = ""
     extra: Dict[str, Any] = field(default_factory=dict)
 
     def to_jsonl(self) -> str:
@@ -135,6 +138,7 @@ def filter_trades(
     since: Optional[str] = None,
     until: Optional[str] = None,
     build_id: Optional[str] = None,
+    account_id: Optional[str] = None,
 ) -> List[TradeRecord]:
     out: List[TradeRecord] = []
     for t in trades:
@@ -160,8 +164,28 @@ def filter_trades(
         # penalty) — not just a cosmetic report like certification was.
         if build_id and (t.build_id or "") != build_id:
             continue
+        # ACCOUNT SCOPE: من غير الفلتر ده، صفقات أي حساب تاني على نفس الديسك
+        # بتدخل في تقرير الحساب اللي بيتقاس. القاعدة نفسها اللي في
+        # core/build_scope.py::account_in_scope بالحرف (صف بدون account_id
+        # = داخل النطاق).
+        if account_id is not None and not account_in_scope(t.account_id, account_id):
+            continue
         out.append(t)
     return out
+
+
+def _scope_account(account_id: Optional[str]) -> str:
+    """الحساب اللي القراءة بتقفل عليه. None = الحساب اللي البوت شغال عليه
+    دلوقتي (أو آخر حساب اشتغل عليه البوت لو MT5 مش متاح)."""
+    if account_id is None:
+        return get_report_account_id()
+    return str(account_id).strip()
+
+
+def load_scoped_trades(account_id: Optional[str] = None) -> List[TradeRecord]:
+    """صفقات حساب واحد بس — الافتراضي هو الحساب اللي البوت شغال عليه.
+    أي تقرير أو مقياس بيتقرأ من Truth Layer لازم يقرأ من هنا."""
+    return filter_trades(load_all_trades(), account_id=_scope_account(account_id))
 
 
 # =============================================================================
@@ -300,14 +324,19 @@ def breakdown_by_regime(trades: List[TradeRecord]) -> Dict[str, Metrics]:
 # REPORTS
 # =============================================================================
 
-def daily_report(date_str: Optional[str] = None) -> Dict[str, Any]:
-    all_trades = load_all_trades()
+def daily_report(
+    date_str: Optional[str] = None,
+    account_id: Optional[str] = None,
+) -> Dict[str, Any]:
     today = date_str or datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    today_trades = filter_trades(all_trades, since=today + "T00:00:00",
-                                  until=today + "T23:59:59")
+    scope = _scope_account(account_id)
+    today_trades = filter_trades(load_all_trades(), account_id=scope,
+                                 since=today + "T00:00:00",
+                                 until=today + "T23:59:59")
     overall = compute_metrics(today_trades)
     return {
         "date": today,
+        "account_id": scope,
         "metrics": overall.to_dict(),
         "by_strategy": {k: v.to_dict() for k, v in breakdown_by_strategy(today_trades).items()},
         "by_session":  {k: v.to_dict() for k, v in breakdown_by_session(today_trades).items()},
@@ -316,21 +345,26 @@ def daily_report(date_str: Optional[str] = None) -> Dict[str, Any]:
     }
 
 
-def overall_report() -> Dict[str, Any]:
-    all_trades = load_all_trades()
-    overall = compute_metrics(all_trades)
+def overall_report(account_id: Optional[str] = None) -> Dict[str, Any]:
+    scope = _scope_account(account_id)
+    trades = filter_trades(load_all_trades(), account_id=scope)
+    overall = compute_metrics(trades)
     return {
+        "account_id": scope,
         "metrics": overall.to_dict(),
-        "by_strategy": {k: v.to_dict() for k, v in breakdown_by_strategy(all_trades).items()},
-        "by_session":  {k: v.to_dict() for k, v in breakdown_by_session(all_trades).items()},
-        "by_regime":   {k: v.to_dict() for k, v in breakdown_by_regime(all_trades).items()},
+        "by_strategy": {k: v.to_dict() for k, v in breakdown_by_strategy(trades).items()},
+        "by_session":  {k: v.to_dict() for k, v in breakdown_by_session(trades).items()},
+        "by_regime":   {k: v.to_dict() for k, v in breakdown_by_regime(trades).items()},
         "generated_at": datetime.now(timezone.utc).isoformat(),
     }
 
 
-def persist_daily_report(date_str: Optional[str] = None) -> Dict[str, Any]:
+def persist_daily_report(
+    date_str: Optional[str] = None,
+    account_id: Optional[str] = None,
+) -> Dict[str, Any]:
     _ensure_dirs()
-    report = daily_report(date_str)
+    report = daily_report(date_str, account_id)
     date = report["date"]
     out_path = Path(TRUTH_LAYER_DAILY_REPORT)
 

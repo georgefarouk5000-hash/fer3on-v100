@@ -29,7 +29,7 @@ from analytics.truth_layer import (
     TradeRecord,
     compute_metrics,
     filter_trades,
-    load_all_trades,
+    load_scoped_trades,
     Metrics,
 )
 
@@ -135,7 +135,7 @@ def analyze_setup(
     """Compute full breakdown for a single strategy."""
     strat = strategy.upper()
     if trades is None:
-        trades = load_all_trades()
+        trades = load_scoped_trades()
     own = [t for t in trades if t.strategy.upper() == strat]
     metrics = compute_metrics(own)
     sessions: Dict[str, List[TradeRecord]] = defaultdict(list)
@@ -184,7 +184,7 @@ def analyze_all_setups(
 ) -> Dict[str, SetupAnalysis]:
     """Analyze every registered strategy. Ranked output."""
     if trades is None:
-        trades = load_all_trades()
+        trades = load_scoped_trades()
     if since or until:
         trades = filter_trades(
             trades,

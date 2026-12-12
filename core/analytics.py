@@ -1,22 +1,23 @@
 import os
 from typing import Dict, Any
 
+from core.account_scope import get_report_account_id
+from core.build_scope import account_in_scope
 from core.data_integrity import HISTORY_COLUMNS, HISTORY_FILE, read_csv_records
 from core.settings import ANALYTICS_DIR, BUILD_ID
 
 
 def analyze_trades():
     raw_trades = read_csv_records(HISTORY_FILE, HISTORY_COLUMNS)
-    terminal_trades = [
+    # ACCOUNT SCOPE: trades.csv سجل واحد لكل الحسابات على الديسك، فصفوف
+    # حساب تاني كانت بتدخل في الأرقام. نفس قاعدة core/build_scope.py.
+    account_id = get_report_account_id()
+    trades = [
         row for row in raw_trades
         if str(row.get("build_id", "") or "").strip() == str(BUILD_ID)
         and str(row.get("result", "") or "").strip().upper()
         in {"WIN", "LOSS", "BREAKEVEN"}
-    ]
-    trades = [
-        row for row in terminal_trades
-        if str(row.get("result", "") or "").strip().upper()
-        in {"WIN", "LOSS", "BREAKEVEN"}
+        and account_in_scope(row.get("account_id"), account_id)
     ]
     if not trades:
         return "📈 No trades recorded yet"

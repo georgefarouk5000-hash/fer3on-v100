@@ -21,6 +21,7 @@ from analytics.truth_layer import (
     TradeRecord,
     Metrics,
     load_all_trades,
+    load_scoped_trades,
     filter_trades,
     compute_metrics,
     breakdown_by_strategy,
@@ -41,8 +42,8 @@ assert not PHASE2_RUNTIME_INFLUENCE, (
 # =============================================================================
 
 def get_all_trades() -> List[TradeRecord]:
-    """Return only current-build trades for active analytics consumers."""
-    return filter_trades(load_all_trades(), build_id=BUILD_ID)
+    """Return only current-build trades of the running account."""
+    return filter_trades(load_scoped_trades(), build_id=BUILD_ID)
 
 
 def get_all_trades_including_legacy() -> List[TradeRecord]:
@@ -118,7 +119,7 @@ def get_trades_in_range(
 ) -> List[TradeRecord]:
     """ISO-8601 datetime strings for since/until (inclusive)."""
     if trades is None:
-        trades = load_all_trades()
+        trades = load_scoped_trades()
     return filter_trades(trades, since=since, until=until)
 
 
