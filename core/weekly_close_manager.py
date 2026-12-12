@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from datetime import datetime, timezone
 
 from core.loss_pause_guard import (
@@ -9,10 +10,13 @@ from core.loss_pause_guard import (
     is_weekly_market_close_blocked,
 )
 from core.mt5_compat import MT5_AVAILABLE, mt5
+from core.mt5_time import classify_market_status
 from core.trade_identity import MAGIC_TO_STRATEGY
 
 
 _REPORTED_UNRESOLVED_WEEKS: set[tuple[int, int]] = set()
+_last_tick_signature: tuple | None = None
+_last_tick_change_monotonic: float | None = None
 
 
 def _is_bot_order(item) -> bool:
@@ -154,6 +158,34 @@ def _close_bot_positions(mt5_module, symbol: str) -> tuple[int, list[str]]:
     return closed, errors
 
 
+def _market_is_dealing(mt5_module, symbol: str) -> bool:
+    """السوق بيتحرك؟ بنحكم من إن التيك بيتغيّر — تيك واقف = سوق مقفول، مفيش محاولة."""
+    global _last_tick_signature, _last_tick_change_monotonic
+
+    tick = mt5_module.symbol_info_tick(symbol)
+    if tick is None:
+        return False
+    signature = tuple(
+        getattr(tick, field, None) for field in ("time_msc", "time", "bid", "ask")
+    )
+    if _last_tick_signature is None:
+        _last_tick_signature = signature
+        return False
+    if signature != _last_tick_signature:
+        _last_tick_signature = signature
+        _last_tick_change_monotonic = time.monotonic()
+    if _last_tick_change_monotonic is None:
+        return False
+    quote = {
+        "bid": str(getattr(tick, "bid", "")),
+        "ask": str(getattr(tick, "ask", "")),
+        "tick_age_seconds": str(
+            max(0, int(time.monotonic() - _last_tick_change_monotonic))
+        ),
+    }
+    return classify_market_status(quote) == "QUOTES_UPDATING"
+
+
 def close_bot_positions_for_weekly_close(
     *,
     symbol: str,
@@ -161,7 +193,13 @@ def close_bot_positions_for_weekly_close(
     mt5_module=None,
     mt5_available: bool | None = None,
 ) -> dict:
-    """Cancel bot pending orders and close bot positions during the configured hour."""
+    """Cancel bot pending orders and close bot positions during the configured hour.
+
+    جوه نافذة الجمعة 22:00-23:00 بنحاول زي الأول.
+    بعد ما النافذة تعدّي، لو لسه فيه صفقة بوت مفتوحة، بنعيد المحاولة كل دورة
+    بس لما السوق يبقى بيتحرك فعلاً (التيك بيتغيّر)، عشان مبنبعتش أوامر
+    إغلاق مرفوضة على سوق مقفول. صفقات الإيد مش بنلمسها خالص.
+    """
     current_time = now or datetime.now(timezone.utc)
     if current_time.tzinfo is None:
         raise ValueError("now must be timezone-aware")
@@ -195,30 +233,44 @@ def close_bot_positions_for_weekly_close(
         result.update(ok=False, errors=["SHADOW_ONLY_RUNTIME"])
         return result
 
-    if in_close_window:
-        result["attempted"] = True
-        cancelled, cancel_errors = _cancel_bot_pending_orders(module, symbol)
-        closed, close_errors = _close_bot_positions(module, symbol)
-        result["cancelled_orders"] = cancelled
-        result["closed_positions"] = closed
-        result["errors"].extend(cancel_errors)
-        result["errors"].extend(close_errors)
-
     positions = module.positions_get(symbol=symbol)
     if positions is None:
-        result["ok"] = False
-        result["errors"].append("POSITION_STATE_UNAVAILABLE_AFTER_CLOSE")
+        result.update(ok=False, errors=["POSITION_STATE_UNAVAILABLE"])
+        return result
+    bot_positions = [position for position in positions if _is_bot_order(position)]
+
+    # جوه نافذة الجمعة بنحاول دايمًا (حتى لو مفيش صفقات، عشان نلغي الأوامر المعلّقة).
+    # بعد ما النافذة تعدّي: بنعيد المحاولة بس لو لسه فيه صفقة بوت والسوق بيتحرك.
+    if in_close_window:
+        attempt = True
     else:
-        result["remaining_positions"] = [
-            int(position.ticket)
-            for position in positions
-            if _is_bot_order(position)
-        ]
-        if result["remaining_positions"] and in_close_window:
-            result["errors"].append(
-                "BOT_POSITIONS_REMAINING_DURING_CLOSE_WINDOW:"
-                + ",".join(map(str, result["remaining_positions"]))
-            )
+        attempt = bool(bot_positions) and _market_is_dealing(module, symbol)
+
+    if attempt:
+        result["attempted"] = True
+        if in_close_window:
+            cancelled, cancel_errors = _cancel_bot_pending_orders(module, symbol)
+            result["cancelled_orders"] = cancelled
+            result["errors"].extend(cancel_errors)
+        closed, close_errors = _close_bot_positions(module, symbol)
+        result["closed_positions"] = closed
+        result["errors"].extend(close_errors)
+        positions = module.positions_get(symbol=symbol)
+        if positions is None:
+            result["ok"] = False
+            result["errors"].append("POSITION_STATE_UNAVAILABLE_AFTER_CLOSE")
+            positions = []
+
+    result["remaining_positions"] = [
+        int(position.ticket)
+        for position in positions
+        if _is_bot_order(position)
+    ]
+    if result["remaining_positions"] and in_close_window:
+        result["errors"].append(
+            "BOT_POSITIONS_REMAINING_DURING_CLOSE_WINDOW:"
+            + ",".join(map(str, result["remaining_positions"]))
+        )
 
     if result["remaining_positions"] and not in_close_window:
         week_key = (current_time.isocalendar().year, current_time.isocalendar().week)
