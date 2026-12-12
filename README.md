@@ -291,7 +291,6 @@ python scripts/smoke_test.py
 - [runtime](runtime) — ملفات التشغيل والحالة
 - [docs/OPERATIONAL_RUNBOOK.md](docs/OPERATIONAL_RUNBOOK.md) — دليل التشغيل والآليات
 - [docs/RISK_POLICY.md](docs/RISK_POLICY.md) — سياسة إدارة المخاطر
-- [docs/FER3ON_V1_5_UPGRADE_NOTES.md](docs/FER3ON_V1_5_UPGRADE_NOTES.md) — ملاحظات الترقية
 - [PROJECT_STRUCTURE.md](PROJECT_STRUCTURE.md) — وصف بنية المشروع
 - [CHANGELOG.md](CHANGELOG.md) — سجل التغييرات
 - [QUICKSTART.md](QUICKSTART.md) — دليل البدء السريع

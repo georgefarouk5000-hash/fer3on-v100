@@ -2,15 +2,18 @@
 
 ## Stop
 
-- Uses the latest confirmed M15 pivot for the entry direction.
+- SMC and IMPULSE_RETEST anchor the stop on the latest confirmed H1 pivot for the entry direction; the entry itself stays on the M5/M15 retest.
+- DAILY keeps the M15 pivot for its stop, with structure and ATR from closed H4 candles.
 - BUY: latest eligible low below entry.
 - SELL: latest eligible high above entry.
-- Adds 0.10 M15 ATR buffer in the default structural-stop helper.
+- Adds 0.10 ATR buffer in the default structural-stop helper (IMPULSE_RETEST passes the H1 ATR).
 - Preserves the selected structural distance in the finalizer.
 
 ## Target
 
-- Uses the nearest viable structural swing in the entry direction.
+- SMC reads the target from the same H1 swing structure as its stop.
+- IMPULSE_RETEST keeps the builder's reward-risk and applies it to the final H1 stop distance.
+- DAILY uses the nearest viable structural swing in the entry direction.
 - BUY: swing high, equal high, or liquidity zone above entry.
 - SELL: swing low, equal low, or liquidity zone below entry.
 - Structural targets are not shortened by the secondary ATR target ceiling.

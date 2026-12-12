@@ -19,8 +19,10 @@ This runbook standardizes startup, health checks, reporting, and recovery steps 
 
 ## Weekly Market-Close Block
 - The existing loss-pause decision blocks new trades from Friday 22:00 Cairo time through Sunday.
-- Position-management orders, including bot-initiated partial closes, are also paused during this window.
-- Existing broker-side stop-loss and take-profit orders are not canceled and may still close positions.
+- Between Friday 22:00 and 23:00 Cairo the bot cancels its own pending orders and closes its own positions ahead of the broker close.
+- Outside that hour it only reports bot positions it still finds open, once per week, and does not re-close them.
+- Positions opened by hand are left alone, with their broker-side stop-loss and take-profit orders intact.
+- Position management keeps running every cycle through the block, so trailing stops and break-even still move on bot positions; only new entries are blocked.
 
 ## Recovery
 - If the watchdog reports degraded status, inspect logs and recent exceptions.
@@ -29,9 +31,9 @@ This runbook standardizes startup, health checks, reporting, and recovery steps 
 - Re-run the regression test suite before resuming live activity.
 
 ## Reporting
-- Production dashboard: analytics/production_dashboard.md
-- Daily report: analytics/daily_performance_report.md
-- Production metrics history: analytics/production_metrics.json
+- Production dashboard: data/analytics/production_dashboard.md
+- Daily report: data/analytics/daily_performance_report.md
+- Production metrics history: data/analytics/production_metrics.json
 
 ## Deployment Checklist
 - Confirm tests pass in CI.

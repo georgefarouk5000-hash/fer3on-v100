@@ -35,9 +35,9 @@ The project runner evaluates 512 closed M15 bars for the entry pattern.
 Project-specific execution and portfolio guards remain separate and may
 change which candidates are allowed to trade.
 
-The final shared-core, corrected-ATR five-window filter comparison is
-documented in
-[`data/backtests/fer3on_next_vs_project_tsm_filters_final_2026-11-05.md`](../data/backtests/fer3on_next_vs_project_tsm_filters_final_2026-11-05.md).
+The final shared-core, corrected-ATR five-window filter comparison was written
+to `data/backtests/fer3on_next_vs_project_tsm_filters_final_2026-11-05.md`; that
+file is not kept in the repository.
 
 The project configuration explicitly enables the TSM runner and global order
 submission. The global gate applies to **all strategy paths**, not only TSM. Set
@@ -52,5 +52,5 @@ environment changes to take effect.
 
 The earlier offline TSM replay is research evidence, not a live-performance
 claim. It used sampled historical windows, OHLC data without broker costs, and
-the FER3ON Next replay engine. See the final shared-core filter comparison for
-the updated research result and its limitations.
+the FER3ON Next replay engine. Its results and limitations are the comparison
+file named above, which is not kept in the repository.

@@ -471,5 +471,5 @@
 - `core/PORTFOLIO_RISK_AUTHORITY_README.md`: شرح سلطة مخاطرة المحفظة.
 - `replay_backtest/README.md` + `RESULTS.md`: الهارنس ونتايج حملة 29 نوفمبر.
 - `docs/ai/`: خمس ملفات قراءة سريعة (README / MAP / RULES / STATE / TESTS) — نزلت 11 ديسمبر بنسخة 8 ديسمبر، شوف قسم 5.12.
-- `docs/`: OPERATIONAL_RUNBOOK، RISK_POLICY، TSM_STRATEGY + TSM_TRACKING، architecture_audit، FAIE/، STRUCTURAL_STOP_TARGET_UPDATE، CHANGELOG_FER3ON_PLUS2_AR، تقارير وخطط قديمة.
+- `docs/`: OPERATIONAL_RUNBOOK، RISK_POLICY، TSM_STRATEGY + TSM_TRACKING، STRUCTURAL_STOP_TARGET_UPDATE، CHANGELOG_FER3ON_PLUS2_AR، تقارير وخطط قديمة.
 - **لا يوجد وثيقة تفهرس الملفات ملفاً ملفاً غير الخريطة دي.**

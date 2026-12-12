@@ -85,12 +85,12 @@ stats = get_counter_trading_summary()
 
 ## Configuration
 
-جميع الثوابت موجودة في `core/smart_counter_trading.py`:
-- `BIAS_THRESHOLD = 3.0` — أدنى انحياز لتفعيل العكس
-- `MAX_CONFIDENCE = 0.8` — أعلى ثقة (لا نتجرأ أكثر)
-- `LOT_MULTIPLIER = 0.5` — الحجم العكسي = 50% من الأصلي
-- `SL_MULTIPLIER = 0.6` — SL العكسي = 60% من الأصلي
-- `TP_MULTIPLIER = 0.8` — TP العكسي = 80% من الأصلي
+القيم مكتوبة داخل الدوال في `core/smart_counter_trading.py` وليست ثوابت مستقلة في أعلى الملف:
+- أدنى انحياز 3.0 (وفي الاتجاه العكسي 0.33) — دالة `should_apply_counter_trading`
+- أعلى ثقة 0.8 — دالة `calculate_inverse_confidence`
+- الحجم العكسي = 50% من الأصلي — دالة `calculate_counter_position`
+- SL العكسي = 60% من الأصلي — نفس الدالة
+- TP العكسي = 80% من الأصلي — نفس الدالة
 
 ## Safety Guards
 

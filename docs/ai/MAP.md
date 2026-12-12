@@ -92,7 +92,7 @@
 - `risk/`: `hard_risk_cap.py`، سقف يومي وإيقاف طارئ يدوي.
 - `config/`: إعدادات قديمة وشيمات توافقية. أي حد مخاطرة بيتقرا من `core/settings.py` بس.
 - `fer3on_masr/`: منصة MASR كاملة (api, kernel, intelligence, learning, director, optimization, strategy_ai, explainability, integration, lab).
-- `docs/`: `OPERATIONAL_RUNBOOK.md`، `RISK_POLICY.md`، `TSM_STRATEGY.md`، `architecture_audit.md`، `FAIE/`، `history/`، `reports/`، و`docs/ai/` (الملفات دي).
+- `docs/`: `OPERATIONAL_RUNBOOK.md`، `RISK_POLICY.md`، `TSM_STRATEGY.md`، `history/`، `reports/`، و`docs/ai/` (الملفات دي).
 - `tests/` و`testing/`: اختبارات انحدار pytest، وباك تستر وسيناريوهات.
 - `tools/` و`scripts/`: صيانة وفحص وترحيلات وتنظيف.
 - `certification/`: `framework.py` و`level1/2/3.py` و`self_audit.py`.
